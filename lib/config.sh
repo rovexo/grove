@@ -69,6 +69,7 @@ GROVE_APP="${GROVE_APP_ROOT:+${GROVE_APP_ROOT}/}"
 # in the bash 3.2 that macOS still ships.
 GROVE_PATHS=()
 GROVE_POST_CREATE=()
+GROVE_SYNC_IGNORE=()
 
 if [ -n "${PKG_DIR:-}" ] && [ -f "$PKG_DIR/profiles/${GROVE_PLATFORM}.sh" ]; then
 	# shellcheck source=/dev/null
@@ -96,9 +97,11 @@ ZONE="${GROVE_ZONE:-}"
 UPSTREAM_PORT="${GROVE_UPSTREAM_PORT:-}"
 ACME_EMAIL="${GROVE_ACME_EMAIL:-}"
 
-grove_require_public() {
+# The ACME contact is asked for only by what registers with the certificate authority (it passes the name):
+# the certificate is the zone's, so a project that joins one has nobody to introduce itself to.
+grove_require_public() { # [GROVE_ACME_EMAIL]
 	local _req _missing=0
-	for _req in GROVE_ZONE GROVE_UPSTREAM_PORT GROVE_ACME_EMAIL; do
+	for _req in GROVE_ZONE GROVE_UPSTREAM_PORT ${1:-}; do
 		if [ -z "$(eval "printf '%s' \"\${$_req:-}\"")" ]; then
 			printf 'error: %s is not set in %s/.grove.conf\n' "$_req" "$PROJECT_ROOT" >&2
 			_missing=1
@@ -203,8 +206,12 @@ HOST_PATTERN="${GROVE_HOST_PATTERN:-*-${PROJECT}.${ZONE}}"
 #
 # Slots are finite and grove knows how many, so the honest answer is to enumerate them. Raising
 # GROVE_SLOTS therefore needs another `grove publish`, which `status` checks for.
+#
+# GROVE_PUBLIC_MAIN=1 adds the main checkout's own name, <project>.<zone>. Off by default: a worktree is
+# a disposable copy, the main site is the one people keep real work in, so publishing it is a decision.
 grove_host_list() {
 	local i out=""
+	[ "${GROVE_PUBLIC_MAIN:-0}" = "1" ] && out=" ${PROJECT}.${ZONE}"
 	i=1
 	while [ "$i" -le "${GROVE_SLOTS:-5}" ]; do
 		out="$out wt$i-${PROJECT}.${ZONE}"
@@ -219,6 +226,23 @@ HOST_FIRST="wt1-${PROJECT}.${ZONE}"
 # How the proxy talks to this stack. DDEV terminates TLS on its own port, so https is the default;
 # a plain-http stack sets this to http and the transport block is omitted.
 UPSTREAM_SCHEME="${GROVE_UPSTREAM_SCHEME:-https}"
+
+# Which name the stack hears in Host.
+#
+#   public — the name the visitor asked for. Right for anything that builds its links from the request.
+#   local  — the stack's own name for the same site (<project>.<local zone>, <project>-wtN.<local zone>).
+#            For platforms that keep their address in the database or a config file and redirect any
+#            other name away from it (Magento, WordPress). Name a GROVE_PUBLIC_HOST_HEADER with it, or
+#            the application cannot know which name the visitor used.
+UPSTREAM_HOST="${GROVE_UPSTREAM_HOST:-public}"
+case "$UPSTREAM_HOST" in
+public|local) ;;
+*) printf 'error: GROVE_UPSTREAM_HOST is "%s" — one of: public local\n' "$UPSTREAM_HOST" >&2; exit 1 ;;
+esac
+
+# An extra request header that carries the public name. The application must accept only names it knows:
+# whoever reaches the stack directly can send any header.
+PUBLIC_HOST_HEADER="${GROVE_PUBLIC_HOST_HEADER:-}"
 
 # Worktrees are seeded copies of a real site on a guessable public name. Kept on by default; turn it
 # off only for a project that is genuinely meant to be indexed.
@@ -345,6 +369,29 @@ SUBMODULE="${GROVE_SUBMODULE:-}"
 
 DB_SEED="${GROVE_DB_SEED:-clone}"      # clone | empty | none
 DB_GRANT="${GROVE_DB_GRANT:-shared}"   # shared (the stack's own user) | own (per-worktree user)
+
+# A project that already has a tested way to build a slot's site names it here, and grove runs it instead
+# of its own seed, config and copy steps. grove then does the half every project has in common (name,
+# branch, linked submodule, note, landing) and the project does the half that is its own.
+#
+# Called from the main checkout as:   <command> provision <name>  |  <command> reseed <name>
+# and, only with GROVE_SITE_REMOVE=1:  <command> remove <name>
+#
+# Removing is opt-in because such scripts often remove the git worktree too, which is grove's part here.
+SITE_COMMAND="${GROVE_SITE_COMMAND:-}"
+SITE_REMOVE="${GROVE_SITE_REMOVE:-0}"
+
+# Which files `grove wire` derives. A project whose vhost carries rules no profile knows leaves `vhost` out
+# and keeps its own; the other three are the same shape everywhere.
+#
+#   hostnames     one additional hostname per slot
+#   vhost         the server block that serves every slot
+#   self-connect  the site's own names pointing at the container itself, for an application that calls its
+#                 own URL (a cron job, a webhook test): without it the call leaves through the host's proxy
+#   sync          the ignore list of the file sync
+WIRE="${GROVE_WIRE:-hostnames vhost sync}"
+HOSTNAMES_FILE="${GROVE_HOSTNAMES_FILE:-.ddev/config.grove.yaml}"
+SELF_CONNECT_FILE="${GROVE_SELF_CONNECT_FILE:-.ddev/docker-compose.self-connect.yaml}"
 
 # The platform config file a profile rewrites per worktree, if any. Never counted as session work.
 CONFIG_FILE="${GROVE_CONFIG_FILE:-}"

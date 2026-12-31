@@ -21,7 +21,8 @@ GROVE_ZONE="dev.example.com"
 # on this machine (in DDEV: host_https_port in .ddev/config.local.yaml, which is gitignored).
 GROVE_UPSTREAM_PORT="33543"
 
-# Registration/recovery contact for the ACME account.
+# Registration/recovery contact for the ACME account. Only the project that issues the zone's
+# certificate needs it.
 GROVE_ACME_EMAIL="you@example.com"
 
 # --- optional -----------------------------------------------------------------------------------
@@ -52,6 +53,15 @@ GROVE_ACME_EMAIL="you@example.com"
 # How the proxy reaches this stack. DDEV terminates TLS on its own port, hence https.
 #GROVE_UPSTREAM_SCHEME="https"
 
+# Publish the main site as well, as <project>.<zone>.
+#GROVE_PUBLIC_MAIN="1"
+
+# Which Host the app hears. public (default): the name the visitor used. local: the stack's own name,
+# for an app that keeps its address in its settings; the public name then comes in the header below,
+# and the app must accept it only for names it knows.
+#GROVE_UPSTREAM_HOST="local"
+#GROVE_PUBLIC_HOST_HEADER="X-Public-Host"
+
 # Worktrees are seeded copies of a real site on a guessable public name. Off only if this project is
 # genuinely meant to be indexed.
 #GROVE_NOINDEX="1"
@@ -60,7 +70,8 @@ GROVE_ACME_EMAIL="you@example.com"
 # The second half: one isolated checkout, database and URL per session. Everything below has a
 # default, so a project that is happy with its platform's profile sets almost none of it.
 
-# Which platform profile to inherit: plain (default) | joomla | wordpress | magento2.
+# Which platform profile to inherit: plain (default) | joomla | wordpress |
+# magento2 | laravel | symfony.
 # The profile is sourced BEFORE this file, so overriding it is plain assignment and extending it is
 # `+=`. Later wins, because that is what shell does — there are no merge rules to learn.
 #GROVE_PLATFORM="plain"
@@ -126,4 +137,22 @@ GROVE_ACME_EMAIL="you@example.com"
 # create — with GROVE_PROVISION="lazy" they are paid only by a session that actually works on files.
 #GROVE_POST_CREATE+=(
 #    "bin/magento setup:di:compile"
+#)
+
+# THE PROJECT'S OWN SITE BUILDER, where one exists and is tested. Called from the main checkout as
+# `<command> provision|reseed|remove <worktree>`; grove keeps names, branches, submodule and landing.
+# GROVE_SITE_REMOVE="1" says that its `remove` is safe on a git worktree (it leaves the folder alone).
+#GROVE_SITE_COMMAND="tools/worktree-site.sh"
+
+# Which files `grove wire` writes. self-connect lets the container reach its own public names.
+#GROVE_WIRE="hostnames vhost sync"
+#GROVE_HOSTNAMES_FILE=".ddev/config.worktrees.yaml"
+
+# More for the file sync to leave out. The agent in the container walks everything it is given, all day.
+#GROVE_SYNC_IGNORE+=(
+#    "test-results"          # no slash: this name at every depth
+#    "tests/.cache"          # a path: in the main checkout and in every worktree
+#    "/docroot/images"       # leading slash: in the main checkout only
+#    "scratch/*/"            # trailing slash: folders only
+#    "!scratch/shared"       # an exception to an entry above it
 #)

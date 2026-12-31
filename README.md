@@ -76,7 +76,7 @@ does everything else, then names that one step.
 | `grove merge <name> [--keep]` | land the work; release the slot unless `--keep` |
 | `grove remove <name> [-f]` | release without merging |
 | `grove prune-merged` | delete worktree branches whose commits have all landed |
-| `grove wire` | derive the vhost, the hostnames and the sync-ignore list |
+| `grove wire [--check]` | derive the vhost, the hostnames and the sync-ignore list; `--check` compares only |
 
 **But an AI session never types any of those.** Claude Code fires a hook, and the session is *moved*
 into a worktree and has to be *told* where it landed — so grove ships the hook entry points and
@@ -89,7 +89,8 @@ grove hook create | remove | context | on-edit
 ## What is project-specific
 
 Nothing in this package. It is all in `.grove.conf` at the project root: the project slug, the
-zone, this stack's upstream port, the ACME contact, and where the machine's proxy lives.
+zone, this stack's upstream port, and where the machine's proxy lives. Every setting is explained in
+[`templates/grove.conf.example`](templates/grove.conf.example).
 
 ## Two rules worth knowing before you start
 
@@ -104,8 +105,11 @@ inside its existing block for the zone instead of adding a competing block.
 ## Tests
 
 ```bash
-tests/unpublish.sh
+tests/unpublish.sh     # publishing and taking back
+tests/platforms.sh     # main names, local Host, site commands, wire --check, sync patterns
 ```
+
+One after the other: they share a scratch zone's folder and compare the machine's live proxy.
 
 No root, no DNS, no certificate authority, and it leaves the machine's own proxy alone — it stands up
 a second Caddy on `:8443` with its own scratch zone and real TLS upstreams, then drives the actual

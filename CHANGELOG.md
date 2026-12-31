@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.0 — unreleased
+
+For projects that share a zone and a computer but not a platform. Nothing changes for a project that sets
+none of the new values.
+
+- **`GROVE_PUBLIC_MAIN=1`** publishes the main site too, as `<project>.<zone>`.
+- **`GROVE_UPSTREAM_HOST="local"`** for apps that keep their address in their settings (WordPress, Magento): they
+  hear the stack's local name, and get the public one in the header `GROVE_PUBLIC_HOST_HEADER` names.
+- **`GROVE_SITE_COMMAND`** hands building, reseeding and removing a worktree's site to the project's own script;
+  grove keeps the names, the branches and the landing.
+- **`GROVE_WIRE`** says which files `grove wire` owns (`hostnames`, `vhost`, `self-connect`, `sync`), and
+  `GROVE_HOSTNAMES_FILE` where the hostnames go.
+- **`GROVE_SYNC_IGNORE`** adds to the sync's ignore list, with folders-only entries and exceptions.
+- **`grove wire --check`** compares and writes nothing; exit 1 when a file is out of date.
+- **`grove status`** warns about a hand-written site block that wins over grove's, and about a main name nobody claims.
+- **Profiles `laravel` and `symfony`.**
+- **`GROVE_ACME_EMAIL` is required only by what registers with the certificate authority**, so a project that joins
+  an existing zone no longer needs one.
+
 ## 0.2.8 — 2026-08-17
 
 A worktree's site is built lazily and takes minutes, so "it has a URL" and "that URL serves
