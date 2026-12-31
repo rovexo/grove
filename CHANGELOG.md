@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — 2026-12-31
 
 For projects that replace their own worktree scripts with grove. `GROVE_SUBMODULE` and every other setting mean what
 they meant.
