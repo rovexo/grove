@@ -78,6 +78,7 @@ seconds before the first visit: a resolver that is asked too early remembers "no
 | `grove provision <name>` | give a site-less worktree its site after the fact |
 | `grove sync-db <name>` | re-seed its database from the main one |
 | `grove merge <name> [--keep]` | land the work; release the slot unless `--keep` |
+| `grove merge-abort` | drop a landing that stopped on a conflict; the branches keep everything |
 | `grove remove <name> [-f]` | release without merging |
 | `grove prune-merged` | delete worktree branches whose commits have all landed |
 | `grove wire [--check]` | derive the vhost, the hostnames and the sync-ignore list; `--check` compares only |
@@ -112,6 +113,7 @@ inside its existing block for the zone instead of adding a competing block.
 tests/unpublish.sh     # publishing and taking back
 tests/tunnel.sh        # publishing through a Cloudflare Tunnel, with stubs
 tests/platforms.sh     # main names, local Host, site commands, wire --check, sync patterns
+tests/worktrees.sh     # hooks, seeding, several submodules, the note, merge and merge-abort, with stubs
 ```
 
 One after the other: they share a scratch zone's folder and compare the machine's live proxy.

@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+For projects that replace their own worktree scripts with grove. `GROVE_SUBMODULE` and every other setting mean what
+they meant.
+
+- **Seeding goes through a file** and never through `ddev import-db`: the dump is checked for its last line before the
+  worktree's database is touched, the main database is locked only while it is read, and a WordPress project's main
+  `wp-config.php` is left alone.
+- **The on-edit hook finds the worktree by the working directory**, so a session that was moved into one gets its site
+  built too. Before, only a session started there did.
+- **`GROVE_SUBMODULES=(…)`**: several submodules, each with its own linked worktree and branch, checked, landed and
+  released together.
+- **`grove merge-abort`** drops a landing that stopped on a conflict in the main checkout.
+- **`GROVE_NOTE_FILE`** adds the project's own lines to every worktree's note; **`GROVE_PRIMARY_NAME="local"`** makes the
+  local name the address a session works with.
+- **`GROVE_SITE_REMOVE`** may be a command line of its own, for what a project keeps per worktree besides the site.
+- **`list` and `info` name the session** that has a worktree. Its transcript is found by its id, wherever Claude Code
+  filed it, so the idle time is right for sessions started inside a worktree.
+- An allocation lock left by a killed process no longer makes every later create wait a minute.
+- Uncommitted work in a submodule shows in `list` and `info`, not only when removing.
+- Worktrees made by a project's earlier scripts (`.cbx-session`, `.cbx-provision-pending`) are understood as they are.
+
 ## 0.3.1 — 2026-12-31
 
 - **`grove tunnel add|remove <worktree>`** publishes a single freely named worktree (`GROVE_NAMING="free"`) and takes

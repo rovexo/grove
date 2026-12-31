@@ -106,10 +106,7 @@ hook_remove() {
 	# purpose; `grove list` shows it and `grove remove --force` clears it.
 	local dirty=""
 	if [ -d "$path" ]; then
-		dirty="$(grove_worktree_dirty "$path")"
-		if [ -n "$SUBMODULE" ] && [ -d "$path/$SUBMODULE" ]; then
-			dirty="$dirty$(git -C "$path/$SUBMODULE" status --porcelain 2>/dev/null)"
-		fi
+		dirty="$(grove_worktree_dirty "$path"; grove_submodules_dirty "$path")"
 	fi
 	if [ -n "$dirty" ]; then
 		grove_log "KEEPING $path — it still has uncommitted changes or untracked files."
@@ -193,16 +190,26 @@ EOF
 # Nothing here is fatal: a session with no site is degraded, not broken.
 hook_on_edit() {
 	GROVE_TAG="on-edit"; export GROVE_TAG
-	local wt_root marker name failures
-	wt_root="${CLAUDE_PROJECT_DIR:-$PWD}"
-	marker="$wt_root/.grove-provision-pending"
+	local wt_root dir name failures
+
+	# WHICH WORKTREE THIS EDIT BELONGS TO. CLAUDE_PROJECT_DIR names it only for a session that was STARTED in
+	# one. A session moved into a worktree mid-conversation keeps the main checkout there, where no marker is,
+	# and its site was never built. The session's working directory is right in both cases, so it goes first.
+	# (GROVE_CALLER_PWD: by the time this runs, grove itself has changed to the main checkout.)
+	wt_root=""
+	for dir in "${GROVE_CALLER_PWD:-$PWD}" "${CLAUDE_PROJECT_DIR:-}"; do
+		case "$dir" in
+		"$WORKTREES_DIR"/?*) wt_root="$WORKTREES_DIR/$(printf '%s' "${dir#"$WORKTREES_DIR"/}" | cut -d/ -f1)"; break ;;
+		esac
+	done
+	[ -n "$wt_root" ] || exit 0
 
 	# The common case by far — the main checkout, or a worktree whose site is already built — so it
 	# must be the cheapest possible exit.
-	[ -f "$marker" ] || exit 0
+	[ -f "$wt_root/.grove-provision-pending" ] || [ -f "$wt_root/.cbx-provision-pending" ] || exit 0
 
 	name="$(basename "$wt_root")"
-	grove_has_site "$name" || { rm -f "$marker"; exit 0; }
+	grove_has_site "$name" || { rm -f "$wt_root/.grove-provision-pending" "$wt_root/.cbx-provision-pending"; exit 0; }
 
 	# Stack down: leave the marker for the NEXT edit rather than silently deciding this worktree will
 	# never have a site.
@@ -210,6 +217,18 @@ hook_on_edit() {
 		grove_log "$name: first edit seen but the $STACK stack is down — leaving the marker for the next one"
 		exit 0
 	}
+
+	# An older script's marker beside a database that is there: the site was built in another way and the marker
+	# forgotten. Building now would seed over whatever its session has made of it.
+	if [ ! -f "$wt_root/.grove-provision-pending" ]; then
+		case "$(grove_db_count "$(grove_wt_db "$name")")" in
+		0) ;;
+		1)	grove_log "$name: an old marker, but the database is there — left as it is"
+			rm -f "$wt_root/.cbx-provision-pending"
+			exit 0 ;;
+		*)	exit 0 ;;   # no answer: not knowing is no reason to seed
+		esac
+	fi
 
 	# The marker now SURVIVES a failed build, which is what makes the retry real — and turns "retry on
 	# the next edit" into "retry on every edit". For a build that fails reproducibly that is minutes

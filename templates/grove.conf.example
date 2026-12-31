@@ -106,6 +106,8 @@ GROVE_ACME_EMAIL="you@example.com"
 # leaves it empty, and `git submodule update --init` clones from origin — which need not have the
 # pinned commit when submodule work is committed locally and pushed rarely.
 #GROVE_SUBMODULE="path/to/submodule"
+# Several: each gets a linked worktree and a branch, and `merge` lands them all.
+#GROVE_SUBMODULES=("path/one" "path/two")
 # Its first commit: the one the project has recorded (pinned, default), or the one the main checkout's
 # submodule stands on (checkout).
 #GROVE_SUBMODULE_BASE="checkout"
@@ -156,6 +158,15 @@ GROVE_ACME_EMAIL="you@example.com"
 # `<command> provision|reseed|remove <worktree>`; grove keeps names, branches, submodule and landing.
 # GROVE_SITE_REMOVE="1" says that its `remove` is safe on a git worktree (it leaves the folder alone).
 #GROVE_SITE_COMMAND="tools/worktree-site.sh"
+# Or a command line of its own, called as `<command> <worktree>` before the folder goes: for a project that keeps
+# something else per worktree. If it fails, that is reported and the worktree still goes.
+#GROVE_SITE_REMOVE="tools/release-sources.sh remove"
+
+# What every worktree's note says beyond grove's own text: a file of the project, with {name} {url} {local_url} {db}
+# {dir} (its folder in the container) and {main_url} filled in.
+#GROVE_NOTE_FILE="docs/worktree-note.md"
+# Which of the two names is THE address in the note, in `list` and in .grove-meta: public (default) or local.
+#GROVE_PRIMARY_NAME="local"
 
 # Which files `grove wire` writes. self-connect lets the container reach its own public names.
 #GROVE_WIRE="hostnames vhost sync"

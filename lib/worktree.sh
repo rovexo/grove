@@ -45,6 +45,7 @@ WORKTREES_DIR="$MAIN_ROOT/$WORKTREES_REL"
 # Both the stack CLI and git resolve "which project?" from the caller's working directory. Run from
 # a sibling repo's directory they silently target THAT project — a list run with the wrong cwd once
 # read another project's MySQL and reported this project's databases missing. Pin it, once.
+GROVE_CALLER_PWD="$(pwd -P)"
 cd "$MAIN_ROOT" 2>/dev/null || true
 
 # --- logging --------------------------------------------------------------------------------------
@@ -81,7 +82,8 @@ grove_public_re() { # <expression>
 }
 grove_wt_host()  { grove_public_host "$1"; }
 grove_wt_local_host() { printf '%s-%s.%s' "$PROJECT" "$1" "$LOCAL_ZONE"; }
-grove_wt_url()   { if [ -n "$ZONE" ]; then printf 'https://%s' "$(grove_wt_host "$1")"; else printf 'https://%s' "$(grove_wt_local_host "$1")"; fi; }
+# THE address: the public name, or the local one where the project says so (GROVE_PRIMARY_NAME="local").
+grove_wt_url()   { if [ -n "$ZONE" ] && [ "$PRIMARY_NAME" != "local" ]; then printf 'https://%s' "$(grove_wt_host "$1")"; else printf 'https://%s' "$(grove_wt_local_host "$1")"; fi; }
 
 # MySQL identifiers cannot carry a hyphen unquoted, and free-form worktree names can. Sanitise once,
 # here, so no caller has to remember to quote.
@@ -104,6 +106,22 @@ grove_is_worktree() {
 	[ -d "$dir" ] || return 1
 	git -C "$MAIN_ROOT" worktree list --porcelain 2>/dev/null | grep -qxF "worktree $dir"
 }
+
+# Uncommitted work in a worktree's submodules, one entry per line, with the submodule in front.
+grove_submodules_dirty() { # <wt-path>
+	local wt="$1" sub
+	while IFS= read -r sub; do
+		[ -n "$sub" ] && [ -d "$wt/$sub" ] || continue
+		# Only a checkout of its own. In an empty directory `git -C` walks up and answers for the worktree.
+		[ -e "$wt/$sub/.git" ] || continue
+		git -C "$wt/$sub" status --porcelain 2>/dev/null | sed "s|^\(...\)|\1$sub/|"
+	done <<EOF
+$SUBMODULES
+EOF
+}
+
+# Is this path one of the submodules?
+grove_is_submodule() { [ -n "$1" ] && printf '%s\n' "$SUBMODULES" | grep -qxF "$1"; }
 
 # Does this worktree still hold work? Prints every dirty entry, or nothing when it is clean.
 #
@@ -136,11 +154,12 @@ grove_worktree_dirty() {
 
 		case "$path" in
 		WORKTREE-SITE.md|CLAUDE.local.md|.grove-meta|.grove-provision-pending|.grove-provision-lock) continue ;;
+		.cbx-session|.cbx-provision-pending|.cbx-provision-lock) continue ;;   # see LEGACY MARKERS
 		# grove copies these from the main checkout. Only as long as they are that copy: an edit made here is work.
 		.claude/settings.json|.claude/hooks|.claude/hooks/*)
 			diff -rq "$MAIN_ROOT/$path" "$wt/$path" >/dev/null 2>&1 && continue ;;
 		esac
-		if [ -n "$SUBMODULE" ] && [ "$path" = "$SUBMODULE" ]; then continue; fi
+		if grove_is_submodule "$path"; then continue; fi
 		# The platform config file, at ANY status rather than only untracked: grove rewrites it for
 		# every worktree, so its modification is grove's doing and never the session's.
 		if [ -n "$CONFIG_FILE" ] && [ "$path" = "$CONFIG_FILE" ]; then continue; fi
@@ -227,6 +246,7 @@ grove_write_excludes() {
 		printf '%s\n' "$GROVE_EXCLUDE_BEGIN"
 		printf '/%s/\n' "${WORKTREES_REL#/}"
 		printf '/WORKTREE-SITE.md\n/CLAUDE.local.md\n/.grove-meta\n/.grove-provision-pending\n/.grove-provision-lock\n'
+		printf '/.cbx-session\n/.cbx-provision-pending\n/.cbx-provision-lock\n'
 		[ -n "$CONFIG_FILE" ] && printf '/%s\n' "$CONFIG_FILE"
 		while IFS= read -r rel; do
 			[ -n "$rel" ] || continue
@@ -359,15 +379,12 @@ grove_main_db() {
 	printf '%s' "${GROVE_MAIN_DB:-db}"
 }
 
-grove_db_exists() { # <name>
-	case "$STACK" in
-	ddev)
-		[ "$(printf "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name='%s';\n" "$1" \
-			| (cd "$MAIN_ROOT" && ddev mysql -uroot -proot -N 2>/dev/null) | tr -d '[:space:]')" = "1" ]
-		;;
-	*) return 1 ;;
-	esac
+grove_db_count() { # <name> -> 1, 0, or nothing when the server gives no answer
+	[ "$STACK" = "ddev" ] || return 0
+	printf "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name='%s';\n" "$1" \
+		| (cd "$MAIN_ROOT" && ddev mysql -uroot -proot -N 2>/dev/null) | tr -d '[:space:]'
 }
+grove_db_exists() { [ "$(grove_db_count "$1")" = "1" ]; }
 
 # Copy the main site's database into a worktree's own, rewriting the site's hostname on the way
 # through. Platforms store their own base URL in the database (Joomla/ConfigBox in a settings table,
@@ -401,13 +418,42 @@ grove_db_seed() { # <name>
 	fi
 
 	case "$STACK" in
-	ddev)
-		(cd "$MAIN_ROOT" && ddev export-db --database="$main_db" --gzip=false 2>/dev/null) \
-			| sed -e "$rewrite" \
-			| (cd "$MAIN_ROOT" && ddev import-db --database="$db" >/dev/null 2>&1)
-		;;
+	ddev) grove_db_copy "$main_db" "$db" "$rewrite" ;;
 	*) return 1 ;;
 	esac
+}
+
+# Copy one database into another, through a file. <from> <to> [<sed script>]
+#
+# THROUGH A FILE, NEVER THROUGH ONE PIPE. Piped, mysqldump holds its locks on the MAIN database for as long as
+# the import takes, and every write of the shared site queues up behind a worktree being made. The file also
+# makes the dump checkable: a pipe hands the import whatever came before the dump died, and a site with half
+# its tables answers 200.
+#
+# AND NEVER `ddev import-db`. It waits for the file sync first, which hardly settles while several sessions
+# write. For a WordPress project it also rewrites the MAIN site's wp-config.php with new keys: every sign-in
+# ends and whatever was encrypted with the old ones is lost.
+grove_db_copy() {
+	local from="$1" to="$2" rewrite="${3:-}" dump rc=1
+	[ -n "$to" ] && [ "$to" != "$from" ] || { grove_log "REFUSING to seed '$to' from '$from'"; return 1; }
+	dump="$(mktemp "${TMPDIR:-/tmp}/grove-seed-$to.XXXXXX")" || return 1
+
+	if ! (cd "$MAIN_ROOT" && ddev export-db --database="$from" --gzip=false) >"$dump" 2>>"$GROVE_LOG_FILE"; then
+		grove_log "the dump of $from failed"
+	elif ! tail -c 400 "$dump" | grep -q '^-- Dump completed'; then
+		grove_log "the dump of $from is empty or cut off — $to was not touched"
+	else
+		if { [ -z "$rewrite" ] || { LC_ALL=C sed -e "$rewrite" "$dump" >"$dump.sql" && mv "$dump.sql" "$dump"; }; } \
+			&& printf 'DROP DATABASE IF EXISTS `%s`; CREATE DATABASE `%s`; GRANT ALL ON `%s`.* TO "db"@"%%";\n' "$to" "$to" "$to" \
+				| (cd "$MAIN_ROOT" && ddev mysql -uroot -proot) >/dev/null 2>>"$GROVE_LOG_FILE" \
+			&& (cd "$MAIN_ROOT" && ddev mysql -uroot -proot "$to") <"$dump" >/dev/null 2>>"$GROVE_LOG_FILE"; then
+			rc=0
+		else
+			grove_log "loading the dump of $from into $to failed"
+		fi
+	fi
+	rm -f "$dump" "$dump.sql"
+	return "$rc"
 }
 
 grove_db_drop() { # <name>
@@ -554,6 +600,21 @@ grove_meta_get() { # <wt-path> <key>
 	sed -n "s/^$2=//p" "$1/$GROVE_META" 2>/dev/null | tail -1
 }
 
+# LEGACY MARKERS. grove grew out of a project's own scripts, and a worktree those made is still a worktree when
+# the project changes over: its `.cbx-session` names the owner, its `.cbx-provision-pending` says that the site
+# has still to be built. Both are read here and written nowhere.
+grove_session_id() { # <wt-path>
+	local sid; sid="$(grove_meta_get "$1" SESSION_ID)"
+	[ -n "$sid" ] || sid="$(sed -n 's/^session_id=//p' "$1/.cbx-session" 2>/dev/null | head -1 | grep -vx unknown)"
+	printf '%s' "$sid"
+}
+
+grove_created() { # <wt-path>
+	local c; c="$(grove_meta_get "$1" CREATED)"
+	[ -n "$c" ] || c="$(sed -n 's/^created=//p' "$1/.cbx-session" 2>/dev/null | head -1)"
+	printf '%s' "$c"
+}
+
 # --- create -------------------------------------------------------------------------------------
 #
 # Sets GROVE_NEW_NAME / GROVE_NEW_PATH / GROVE_NEW_BRANCH and prints NOTHING to stdout — the
@@ -589,6 +650,16 @@ grove_slug() { # <raw name>
 	printf '%s' "$s"
 }
 
+grove_submodules_prune() {
+	local sub
+	while IFS= read -r sub; do
+		[ -n "$sub" ] && [ -e "$MAIN_ROOT/$sub/.git" ] && git -C "$MAIN_ROOT/$sub" worktree prune >/dev/null 2>&1
+	done <<EOF
+$SUBMODULES
+EOF
+	return 0
+}
+
 grove_create() { # <name> [<base-ref>] [<session-id>] [<transcript>]
 	local raw="${1:-}" base="${2:-HEAD}" session_id="${3:-}" transcript="${4:-}"
 	local slug name wt branch lock_held=0 n add_err
@@ -606,6 +677,9 @@ grove_create() { # <name> [<base-ref>] [<session-id>] [<transcript>]
 	# Two sessions can ask for isolation in the same instant, so picking a free name and claiming it
 	# has to be atomic. mkdir is the portable atomic test-and-set.
 	local lock="$WORKTREES_DIR/.alloc.lock"
+	# It is held for seconds. An old one was left by a process that was killed; kept, it makes every later
+	# create wait a minute and then go on without a lock.
+	[ -z "$(find "$lock" -maxdepth 0 -mmin +5 2>/dev/null)" ] || { grove_log "removing an allocation lock somebody left behind"; rmdir "$lock" 2>/dev/null; }
 	n=0
 	while [ "$n" -lt 120 ]; do
 		if mkdir "$lock" 2>/dev/null; then lock_held=1; break; fi
@@ -617,7 +691,7 @@ grove_create() { # <name> [<base-ref>] [<session-id>] [<transcript>]
 	# Drop registrations whose directory is gone — a worktree removed by hand, or by Claude Code's
 	# periodic sweep, which does not fire WorktreeRemove. Without this the slot looks busy forever.
 	git -C "$MAIN_ROOT" worktree prune >/dev/null 2>&1
-	[ -n "$SUBMODULE" ] && git -C "$MAIN_ROOT/$SUBMODULE" worktree prune >/dev/null 2>&1
+	grove_submodules_prune
 
 	name="$(grove_allocate "$slug")" || name=""
 	if [ -z "$name" ]; then
@@ -668,31 +742,14 @@ grove_create() { # <name> [<base-ref>] [<session-id>] [<transcript>]
 	# pushed rarely. The only object store that certainly has it is the main checkout's own, so we
 	# link that. Objects stay shared and commits made in the worktree are visible to the main
 	# checkout immediately.
-	local sub_branch=""
-	if [ -n "$SUBMODULE" ]; then
-		local sub_main="$MAIN_ROOT/$SUBMODULE" sub_wt="$wt/$SUBMODULE" pinned
-		pinned="$(git -C "$wt" rev-parse --verify --quiet "HEAD:$SUBMODULE" 2>/dev/null)"
-		[ "$SUBMODULE_BASE" = "checkout" ] && pinned="$(git -C "$sub_main" rev-parse HEAD)"
-		if [ -z "$pinned" ] || ! git -C "$sub_main" cat-file -e "${pinned}^{commit}" 2>/dev/null; then
-			# The base commit pins a submodule commit this machine has never seen (someone else's
-			# push). Falling back to the local submodule HEAD gives a working site; the gitlink then
-			# reads as modified in the worktree, which is visible and harmless.
-			grove_log "WARN: pinned submodule commit ${pinned:-<none>} not available locally; using the submodule's HEAD"
-			pinned="$(git -C "$sub_main" rev-parse HEAD)"
-		fi
-		rmdir "$sub_wt" 2>/dev/null
-		sub_branch="$branch"
-		n=2
-		while git -C "$sub_main" show-ref --verify --quiet "refs/heads/$sub_branch"; do
-			sub_branch="$branch-$n"; n=$((n + 1))
-		done
-		if ! add_err="$(git -C "$sub_main" worktree add -b "$sub_branch" "$sub_wt" "$pinned" 2>&1 >/dev/null)"; then
-			printf '%s\n' "$add_err" | tr '\r' '\n' >>"$GROVE_LOG_FILE" 2>/dev/null
-			grove_log "FATAL: could not add the submodule worktree at $sub_wt"
-			return 1
-		fi
-		grove_log "submodule worktree at $pinned on $sub_branch"
-	fi
+	local sub sub_branch="" sub_branches=""
+	while IFS= read -r sub <&3; do
+		[ -n "$sub" ] || continue
+		sub_branch="$(grove_add_submodule "$wt" "$sub" "$branch")" || return 1
+		sub_branches="${sub_branches:+$sub_branches }$sub_branch"
+	done 3<<EOF
+$SUBMODULES
+EOF
 
 	# ============================================================================================
 	# Past this point nothing is fatal: an unprovisioned site is a degraded session, not a broken one.
@@ -717,7 +774,7 @@ EOF
 	{
 		printf 'NAME=%s\n' "$name"
 		printf 'BRANCH=%s\n' "$branch"
-		printf 'SUB_BRANCH=%s\n' "$sub_branch"
+		printf 'SUB_BRANCH=%s\n' "$sub_branches"
 		printf 'CREATED=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')"
 		printf 'SESSION_ID=%s\n' "$session_id"
 		printf 'TRANSCRIPT=%s\n' "$transcript"
@@ -738,7 +795,7 @@ EOF
 	# shellcheck disable=SC2034
 	GROVE_NEW_BRANCH="$branch"
 	# shellcheck disable=SC2034
-	GROVE_NEW_SUB_BRANCH="$sub_branch"
+	GROVE_NEW_SUB_BRANCH="$sub_branches"
 
 	# --- the site ---------------------------------------------------------------------------------
 	# DEFERRED BY DEFAULT. Seeding a database is the one slow step, and most sessions never need it:
@@ -764,6 +821,33 @@ EOF
 	grove_sync_hook_config "$wt"
 	grove_log "done: $wt ${GROVE_NEW_URL:+($GROVE_NEW_URL)}"
 	return 0
+}
+
+# One submodule's linked worktree, on a branch of its own. Prints the branch.
+grove_add_submodule() { # <wt-path> <submodule> <branch>
+	local wt="$1" sub="$2" branch="$3" sub_main="$MAIN_ROOT/$2" sub_wt="$1/$2" pinned sub_branch n err
+	pinned="$(git -C "$wt" rev-parse --verify --quiet "HEAD:$sub" 2>/dev/null)"
+	[ "$SUBMODULE_BASE" = "checkout" ] && pinned="$(git -C "$sub_main" rev-parse HEAD)"
+	if [ -z "$pinned" ] || ! git -C "$sub_main" cat-file -e "${pinned}^{commit}" 2>/dev/null; then
+		# The base commit pins a submodule commit this machine has never seen (someone else's push). Falling
+		# back to the local submodule HEAD gives a working site; the gitlink then reads as modified in the
+		# worktree, which is visible and harmless.
+		grove_log "WARN: pinned commit ${pinned:-<none>} of $sub not available locally; using the submodule's HEAD"
+		pinned="$(git -C "$sub_main" rev-parse HEAD)"
+	fi
+	rmdir "$sub_wt" 2>/dev/null
+	sub_branch="$branch"
+	n=2
+	while git -C "$sub_main" show-ref --verify --quiet "refs/heads/$sub_branch"; do
+		sub_branch="$branch-$n"; n=$((n + 1))
+	done
+	if ! err="$(git -C "$sub_main" worktree add -b "$sub_branch" "$sub_wt" "$pinned" 2>&1 >/dev/null)"; then
+		printf '%s\n' "$err" | tr '\r' '\n' >>"$GROVE_LOG_FILE" 2>/dev/null
+		grove_log "FATAL: could not add the submodule worktree at $sub_wt"
+		return 1
+	fi
+	grove_log "submodule worktree $sub at $pinned on $sub_branch"
+	printf '%s' "$sub_branch"
 }
 
 # Can this worktree have a site at all? Slot naming gives it a hostname the static vhost already
@@ -820,7 +904,10 @@ grove_build_state() { # <name>
 		if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then printf 'building'; else printf 'interrupted'; fi
 		return 0
 	fi
-	[ -f "$(grove_pending_file "$1")" ] || { printf 'ready'; return 0; }
+	if [ ! -f "$(grove_pending_file "$1")" ]; then
+		if [ -f "$(grove_wt_dir "$1")/.cbx-provision-pending" ] && ! grove_db_exists "$(grove_wt_db "$1")"; then printf 'pending'; else printf 'ready'; fi
+		return 0
+	fi
 	# `interrupted` OUTLIVES the lock it was diagnosed from. The next build breaks that stale lock, so
 	# a state derived from the lock alone would forget the cut-off the moment anything retried — and
 	# with it the count that stops a build which times out every single time from being retried on
@@ -961,7 +1048,7 @@ grove_provision() { # <name>
 	wt="$(grove_wt_dir "$name")"
 
 	grove_is_worktree "$wt" || { printf 'error: %s is not a worktree\n' "$name" >&2; return 1; }
-	grove_has_site "$name" || { grove_log "$name has no site to build (naming=$NAMING, stack=$STACK)"; rm -f "$wt/.grove-provision-pending"; return 0; }
+	grove_has_site "$name" || { grove_log "$name has no site to build (naming=$NAMING, stack=$STACK)"; rm -f "$wt/.grove-provision-pending" "$wt/.cbx-provision-pending"; return 0; }
 	grove_stack_running || { printf 'error: the %s stack is not running\n' "$STACK" >&2; return 1; }
 
 	# ONE BUILD AT A TIME, whoever asks. The lock used to be taken by the on-edit hook alone, which
@@ -1011,7 +1098,7 @@ grove_build() { # <name>
 	if [ -n "$SITE_COMMAND" ]; then
 		grove_build_step "$name" "$SITE_COMMAND provision $name"
 		if grove_site_command provision "$name" >>"$GROVE_LOG_FILE" 2>&1; then
-			rm -f "$wt/.grove-provision-pending"
+			rm -f "$wt/.grove-provision-pending" "$wt/.cbx-provision-pending"
 			grove_meta_write "$wt" "BUILT=$(date '+%Y-%m-%d %H:%M:%S')"
 			grove_log "$name: built by $SITE_COMMAND — $(grove_wt_url "$name")"
 			return 0
@@ -1070,7 +1157,7 @@ grove_build() { # <name>
 	done
 
 	if [ "$rc" -eq 0 ]; then
-		rm -f "$wt/.grove-provision-pending"
+		rm -f "$wt/.grove-provision-pending" "$wt/.cbx-provision-pending"
 		grove_meta_write "$wt" "BUILT=$(date '+%Y-%m-%d %H:%M:%S')"
 		grove_log "$name: built — $(grove_wt_url "$name")"
 		return 0
@@ -1099,12 +1186,22 @@ grove_build() { # <name>
 #                        committed .claude/settings.json, so hook config that exists only
 #                        uncommitted never fires there. Without this copy the context hook silently
 #                        does nothing in exactly the case it exists for.
+# The project's own lines (GROVE_NOTE_FILE), from the checkout the settings came from.
+# {name} {url} {local_url} {db} {dir} {main_url} stand for this worktree's values; {dir} is its folder in the
+# container.
+grove_project_note() { # <name>
+	[ -n "$NOTE_FILE" ] && [ -f "$PROJECT_ROOT/$NOTE_FILE" ] || return 0
+	sed -e "s|{name}|$1|g" -e "s|{url}|$(grove_wt_url "$1")|g" -e "s|{local_url}|https://$(grove_wt_local_host "$1")|g" \
+		-e "s|{db}|$(grove_wt_db "$1")|g" -e "s|{dir}|$(grove_wt_container_dir "$1")|g" \
+		-e "s|{main_url}|https://$(grove_main_host)|g" "$PROJECT_ROOT/$NOTE_FILE"
+	echo
+}
+
 grove_write_note() { # <name>
-	local name="$1" wt url db branch sub_branch state detail
+	local name="$1" wt url db branch state detail sub sid
 	wt="$(grove_wt_dir "$name")"
 	[ -d "$wt" ] || return 0
 	branch="$(grove_meta_get "$wt" BRANCH)"
-	sub_branch="$(grove_meta_get "$wt" SUB_BRANCH)"
 	[ -n "$branch" ] || branch="$(git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null)"
 
 	url=""; db=""
@@ -1125,10 +1222,21 @@ grove_write_note() { # <name>
 			echo "| | |"
 			echo "|---|---|"
 			echo "| Site | $url |"
-			[ "$STACK" = "ddev" ] && echo "| Local name | https://$(grove_wt_local_host "$name") |"
+			if [ "$PRIMARY_NAME" = "local" ]; then
+				[ -n "$ZONE" ] && echo "| Public name | https://$(grove_wt_host "$name") (from anywhere; work with the one above) |"
+			elif [ "$STACK" = "ddev" ]; then
+				echo "| Local name | https://$(grove_wt_local_host "$name") |"
+			fi
 			echo "| Database | \`$db\` (the main site's \`$(grove_main_db)\` is off-limits) |"
 			echo "| Branch | \`$branch\` |"
-			[ -n "$sub_branch" ] && echo "| Submodule branch | \`$sub_branch\` (in $SUBMODULE) |"
+			while IFS= read -r sub; do
+				[ -n "$sub" ] && [ -e "$wt/$sub/.git" ] || continue
+				echo "| Submodule branch | \`$(git -C "$wt/$sub" symbolic-ref --quiet --short HEAD 2>/dev/null || echo '(detached)')\` (in $sub) |"
+			done <<EOF
+$SUBMODULES
+EOF
+			sid="$(grove_session_id "$wt")"
+			[ -n "$sid" ] && echo "| Session | \`$sid\` · resume: \`claude --resume $sid\` |"
 			case "$state" in
 			ready) echo "| Site state | **ready** — built $(grove_meta_get "$wt" BUILT) |" ;;
 			building) echo "| Site state | **being built right now** ($detail) |" ;;
@@ -1187,8 +1295,8 @@ grove_write_note() { # <name>
 			echo "Treat the shared dev site as READ-ONLY — do not run tests or fixtures against it."
 			echo
 		fi
-		if [ -n "$SUBMODULE" ]; then
-			echo "The submodule at \`$SUBMODULE\` is a LINKED WORKTREE of the submodule repository, not a clone."
+		if [ -n "$SUBMODULES" ]; then
+			echo "Each submodule ($(printf '%s\n' "$SUBMODULES" | sed 's/.*/`&`/' | paste -sd, - | sed 's/,/, /g')) is a LINKED WORKTREE of its repository, not a clone."
 			echo "Commit work there as usual; the main checkout sees those commits immediately. (\`git status\` at"
 			echo "the worktree root always shows it as modified — that is the linked-worktree setup, not your"
 			echo "doing.)"
@@ -1205,6 +1313,7 @@ grove_write_note() { # <name>
 		echo "- **Do not run \`grove remove\` or \`grove sync-db\` on your own worktree from in here** — that is"
 		echo "  main-checkout plumbing."
 		echo
+		grove_project_note "$name"
 		echo "## When the work is finished"
 		echo
 		echo "Never run a bare \`git merge\` into the main branch from in here: it is checked out in the main"
@@ -1244,9 +1353,8 @@ grove_sync_hook_config() { # <wt-path>
 
 # --- remove ---------------------------------------------------------------------------------------
 grove_remove() { # <name> [-f]
-	local name="$1" force="${2:-}" wt sub_main branch sub_branch dirty
+	local name="$1" force="${2:-}" wt branch sub sub_branch dirty
 	wt="$(grove_wt_dir "$name")"
-	sub_main="$MAIN_ROOT/$SUBMODULE"
 
 	# A leftover directory git does not know as a worktree: just delete it. Running the worktree
 	# machinery on it would aim at the MAIN CHECKOUT instead — `git -C` walks UP out of a plain
@@ -1258,10 +1366,7 @@ grove_remove() { # <name> [-f]
 	fi
 
 	if grove_is_worktree "$wt"; then
-		dirty="$(grove_worktree_dirty "$wt")"
-		if [ -n "$SUBMODULE" ] && [ -d "$wt/$SUBMODULE" ]; then
-			dirty="$dirty$(git -C "$wt/$SUBMODULE" status --porcelain 2>/dev/null)"
-		fi
+		dirty="$(grove_worktree_dirty "$wt"; grove_submodules_dirty "$wt")"
 		if [ -n "$dirty" ] && [ "$force" != "-f" ] && [ "$force" != "--force" ]; then
 			printf 'error: %s has uncommitted changes or untracked files:\n' "$name" >&2
 			printf '%s\n' "$dirty" | head -20 >&2
@@ -1269,29 +1374,50 @@ grove_remove() { # <name> [-f]
 			return 1
 		fi
 		# While its files are still there: the command may read the slot's settings to know what to drop.
-		if [ -n "$SITE_COMMAND" ] && [ "$SITE_REMOVE" = "1" ] && grove_has_site "$name" && grove_stack_running; then
-			grove_site_command remove "$name" >>"$GROVE_LOG_FILE" 2>&1 \
-				|| grove_log "WARN: $SITE_COMMAND remove $name failed"
-		fi
+		case "$SITE_REMOVE" in
+		0|'') ;;
+		1)	if [ -n "$SITE_COMMAND" ] && grove_has_site "$name" && grove_stack_running; then
+				grove_site_command remove "$name" >>"$GROVE_LOG_FILE" 2>&1 \
+					|| grove_log "WARN: $SITE_COMMAND remove $name failed"
+			fi ;;
+		*)	# A command line of its own. Its refusal is reported and not overruled: it may be protecting work.
+			if grove_has_site "$name"; then
+				# shellcheck disable=SC2086
+				if ! (cd "$MAIN_ROOT" && $SITE_REMOVE "$name") >>"$GROVE_LOG_FILE" 2>&1 </dev/null; then
+					grove_log "WARN: $SITE_REMOVE $name failed"
+					printf 'warning: "%s %s" did not succeed, so what it looks after is still there — see %s\n' "$SITE_REMOVE" "$name" "$GROVE_LOG_FILE" >&2
+				fi
+			fi ;;
+		esac
 		branch="$(git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null)"
-		if [ -n "$SUBMODULE" ]; then
-			sub_branch="$(git -C "$wt/$SUBMODULE" symbolic-ref --quiet --short HEAD 2>/dev/null)"
+		local gone=""
+		while IFS= read -r sub; do
+			[ -n "$sub" ] || continue
+			sub_branch="$([ -e "$wt/$sub/.git" ] && git -C "$wt/$sub" symbolic-ref --quiet --short HEAD 2>/dev/null)"
 			# Only when git knows it as a worktree of the submodule repo — otherwise `worktree remove`
 			# prints a bare "is not a working tree" fatal over an otherwise clean teardown.
-			if git -C "$sub_main" worktree list --porcelain 2>/dev/null | grep -qxF "worktree $wt/$SUBMODULE"; then
-				git -C "$sub_main" worktree remove --force "$wt/$SUBMODULE" >/dev/null 2>&1
+			if git -C "$MAIN_ROOT/$sub" worktree list --porcelain 2>/dev/null | grep -qxF "worktree $wt/$sub"; then
+				git -C "$MAIN_ROOT/$sub" worktree remove --force "$wt/$sub" >/dev/null 2>&1
 			fi
-		fi
+			[ -n "$sub_branch" ] && gone="$gone$sub	$sub_branch
+"
+		done <<EOF
+$SUBMODULES
+EOF
 		git -C "$MAIN_ROOT" worktree remove --force "$wt" >/dev/null 2>&1 \
 			|| grove_log "WARN: git worktree remove failed for $wt"
 		# -d only deletes a branch whose commits are already merged, so committed-but-unmerged work
 		# survives as a branch rather than being destroyed here.
-		[ -n "${sub_branch:-}" ] && git -C "$sub_main" branch -d "$sub_branch" >/dev/null 2>&1
+		while IFS="$(printf '\t')" read -r sub sub_branch; do
+			[ -n "$sub_branch" ] && git -C "$MAIN_ROOT/$sub" branch -d "$sub_branch" >/dev/null 2>&1
+		done <<EOF
+$gone
+EOF
 		[ -n "${branch:-}" ] && git -C "$MAIN_ROOT" branch -d "$branch" >/dev/null 2>&1
 	fi
 
 	git -C "$MAIN_ROOT" worktree prune >/dev/null 2>&1
-	[ -n "$SUBMODULE" ] && git -C "$sub_main" worktree prune >/dev/null 2>&1
+	grove_submodules_prune
 
 	if grove_has_site "$name" && grove_stack_running; then
 		grove_db_drop "$name" && printf 'Dropped database %s.\n' "$(grove_wt_db "$name")"
@@ -1311,11 +1437,10 @@ grove_remove() { # <name> [-f]
 # session keeps working on the same branch, and a later merge lands only the commits since — both
 # rev-list guards below count HEAD..branch, so an already-landed history is simply a no-op.
 grove_merge() { # <name> [--keep]
-	local name="$1" keep="${2:-}" wt sub_main branch sub_branch dirty unmerged
+	local name="$1" keep="${2:-}" wt branch sub sub_main sub_branch dirty unmerged real
 	case "$keep" in ""|--keep|-k) ;; *) printf 'error: unknown merge option %s (only --keep)\n' "$keep" >&2; return 1 ;; esac
 
 	wt="$(grove_wt_dir "$name")"
-	sub_main="$MAIN_ROOT/$SUBMODULE"
 	if ! grove_is_worktree "$wt"; then
 		if [ -d "$wt" ]; then
 			printf 'error: %s has a leftover directory but no worktree — clear it with: grove remove %s\n' "$name" "$name" >&2
@@ -1328,13 +1453,9 @@ grove_merge() { # <name> [--keep]
 	branch="$(git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null)" \
 		|| { printf 'error: %s is on a detached HEAD — nothing safe to merge\n' "$name" >&2; return 1; }
 	[ -n "$branch" ] || { printf 'error: %s is on a detached HEAD — nothing safe to merge\n' "$name" >&2; return 1; }
-	[ -n "$SUBMODULE" ] && sub_branch="$(git -C "$wt/$SUBMODULE" symbolic-ref --quiet --short HEAD 2>/dev/null)" || sub_branch=""
 
 	# Uncommitted work cannot be merged; there is deliberately no --force here.
-	dirty="$(grove_worktree_dirty "$wt")"
-	if [ -n "$SUBMODULE" ] && [ -d "$wt/$SUBMODULE" ]; then
-		dirty="$dirty$(git -C "$wt/$SUBMODULE" status --porcelain 2>/dev/null)"
-	fi
+	dirty="$(grove_worktree_dirty "$wt"; grove_submodules_dirty "$wt")"
 	if [ -n "$dirty" ]; then
 		printf 'error: %s has uncommitted changes — commit them (in the worktree) before merging:\n' "$name" >&2
 		printf '%s\n' "$dirty" | head -20 >&2
@@ -1353,14 +1474,20 @@ grove_merge() { # <name> [--keep]
 		return 1
 	fi
 
-	# 1. The submodule's branch into the submodule's current branch.
-	if [ -n "$sub_branch" ] && [ "$(git -C "$sub_main" rev-list --count "HEAD..$sub_branch" 2>/dev/null)" != "0" ]; then
+	# 1. Each submodule's branch into that submodule's current branch.
+	while IFS= read -r sub <&3; do
+		[ -n "$sub" ] && [ -e "$wt/$sub/.git" ] || continue
+		sub_main="$MAIN_ROOT/$sub"
+		sub_branch="$(git -C "$wt/$sub" symbolic-ref --quiet --short HEAD 2>/dev/null)"
+		[ -n "$sub_branch" ] && [ "$(git -C "$sub_main" rev-list --count "HEAD..$sub_branch" 2>/dev/null)" != "0" ] || continue
 		printf 'Merging submodule branch %s into %s …\n' "$sub_branch" "$(git -C "$sub_main" symbolic-ref --short HEAD)"
 		git -C "$sub_main" -c core.commitGraph=false merge --no-edit "$sub_branch" || {
-			printf 'error: the submodule merge has conflicts — resolve in %s (or git merge --abort), then re-run\n' "$sub_main" >&2
+			printf 'error: the submodule merge has conflicts — resolve in %s (or grove merge-abort), then re-run\n' "$sub_main" >&2
 			return 1
 		}
-	fi
+	done 3<<EOF
+$SUBMODULES
+EOF
 
 	# 2. This repo's branch into the main checkout's current branch.
 	#
@@ -1379,15 +1506,19 @@ grove_merge() { # <name> [--keep]
 	if [ "$(git -C "$MAIN_ROOT" rev-list --count "HEAD..$branch" 2>/dev/null)" != "0" ]; then
 		printf 'Merging %s into %s …\n' "$branch" "$(git -C "$MAIN_ROOT" symbolic-ref --short HEAD)"
 		git -C "$MAIN_ROOT" -c core.commitGraph=false merge --no-edit "$branch" || {
-			# Auto-resolve ONLY when the submodule path is the single unmerged entry. A real content
-			# conflict, or anything else alongside it, still stops for a human.
+			# Auto-resolve ONLY when submodule pointers are all that is unmerged. A real content conflict,
+			# or anything else alongside them, still stops for a human.
 			unmerged="$(git -C "$MAIN_ROOT" diff --name-only --diff-filter=U)"
-			if [ -z "$SUBMODULE" ] || [ "$unmerged" != "$SUBMODULE" ]; then
-				printf 'error: merge has conflicts — resolve in %s (or git merge --abort), then re-run\n' "$MAIN_ROOT" >&2
+			real="$(while IFS= read -r sub; do grove_is_submodule "$sub" || printf '%s' "$sub"; done <<EOF
+$unmerged
+EOF
+)"
+			if [ -z "$unmerged" ] || [ -n "$real" ]; then
+				printf 'error: merge has conflicts — resolve in %s (or grove merge-abort), then re-run\n' "$MAIN_ROOT" >&2
 				return 1
 			fi
 			printf 'Resolving the expected submodule-pointer conflict to the submodule'\''s merged HEAD …\n'
-			git -C "$MAIN_ROOT" add -- "$SUBMODULE" \
+			printf '%s\n' "$unmerged" | tr '\n' '\0' | (cd "$MAIN_ROOT" && xargs -0 git add --) \
 				&& git -C "$MAIN_ROOT" -c core.commitGraph=false commit --no-edit || {
 					printf 'error: could not complete the merge in %s\n' "$MAIN_ROOT" >&2
 					return 1
@@ -1397,12 +1528,15 @@ grove_merge() { # <name> [--keep]
 
 	# 3. Bump the submodule pointer when the merges left it behind. Pathspec-limited, so no unrelated
 	#    staged work in the main checkout can ride along on this commit.
-	if [ -n "$SUBMODULE" ] && \
-	   [ "$(git -C "$MAIN_ROOT" rev-parse "HEAD:$SUBMODULE" 2>/dev/null)" != "$(git -C "$sub_main" rev-parse HEAD 2>/dev/null)" ]; then
-		printf 'Bumping the %s submodule pointer …\n' "$SUBMODULE"
-		git -C "$MAIN_ROOT" commit -m "chore: bump the $SUBMODULE submodule for $branch" -- "$SUBMODULE" \
+	while IFS= read -r sub <&3; do
+		[ -n "$sub" ] || continue
+		[ "$(git -C "$MAIN_ROOT" rev-parse "HEAD:$sub" 2>/dev/null)" != "$(git -C "$MAIN_ROOT/$sub" rev-parse HEAD 2>/dev/null)" ] || continue
+		printf 'Bumping the %s submodule pointer …\n' "$sub"
+		git -C "$MAIN_ROOT" commit -m "chore: bump the $sub submodule for $branch" -- "$sub" \
 			|| { printf 'error: could not commit the submodule bump\n' >&2; return 1; }
-	fi
+	done 3<<EOF
+$SUBMODULES
+EOF
 
 	# 4. Teardown — the branches are merged now, so remove's `branch -d` finally succeeds.
 	if [ -n "$keep" ]; then
@@ -1412,14 +1546,36 @@ grove_merge() { # <name> [--keep]
 	fi
 }
 
+# A `merge` that hits a conflict stops with the merge IN PROGRESS in the main checkout — a submodule, the outer
+# repository, or both — and every later `merge` fails on it. A session confined to its worktree cannot reach
+# there. When it has resolved the conflict on ITS branch instead (merged the main branch into it), this drops
+# the stale attempt and `merge` lands cleanly. Nothing is lost: what was being merged is on the branches.
+grove_merge_abort() {
+	local repo sub any=0
+	while IFS= read -r sub <&3; do
+		repo="$MAIN_ROOT${sub:+/$sub}"
+		git -C "$repo" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 || continue
+		printf 'Aborting the merge in progress in %s …\n' "$repo"
+		git -C "$repo" -c core.commitGraph=false merge --abort || return 1
+		any=1
+	done 3<<EOF
+$SUBMODULES
+
+EOF
+	if [ "$any" = "0" ]; then printf 'No merge in progress — nothing to abort.\n'
+	else printf 'Aborted. Run grove merge again once the branch carries the resolution.\n'; fi
+}
+
 # Delete fully-merged worktree branches — what a session leaves behind when its worktree is already
 # gone (clean exit, or Claude Code's periodic sweep) and its work has since been merged. `branch -d`
 # refuses unmerged branches and branches checked out in a live worktree, so this can never destroy
 # work; it only collects garbage.
 grove_prune_merged() {
-	local repo label b any=0
-	for repo in "$MAIN_ROOT" ${SUBMODULE:+"$MAIN_ROOT/$SUBMODULE"}; do
-		label="${repo#"$MAIN_ROOT"}"; label="${label:-this repo}"; label="${label#/}"
+	local repo label sub b any=0
+	# The empty line at the end stands for this repository itself
+	while IFS= read -r sub <&3; do
+		repo="$MAIN_ROOT${sub:+/$sub}"
+		label="${sub:-this repo}"
 		git -C "$repo" worktree prune >/dev/null 2>&1
 		while IFS= read -r b; do
 			[ -n "$b" ] || continue
@@ -1430,7 +1586,10 @@ grove_prune_merged() {
 		done <<EOF
 $(git -C "$repo" branch --list "${BRANCH_PREFIX}*" --merged HEAD --format '%(refname:short)' 2>/dev/null)
 EOF
-	done
+	done 3<<EOF
+$SUBMODULES
+
+EOF
 	[ "$any" = "1" ] || printf 'Nothing to prune — no fully-merged %s* branches.\n' "$BRANCH_PREFIX"
 }
 
@@ -1452,11 +1611,11 @@ grove_idle_hours() { # <wt-path>
 	local wt="$1" transcript sid mtime
 	transcript="$(grove_meta_get "$wt" TRANSCRIPT)"
 	if [ -z "$transcript" ] || [ ! -f "$transcript" ]; then
-		sid="$(grove_meta_get "$wt" SESSION_ID)"
+		sid="$(grove_session_id "$wt")"
 		[ -n "$sid" ] || return 0
-		# Claude Code stores a session's transcript under a directory named after the project path
-		# with every slash turned into a dash.
-		transcript="$HOME/.claude/projects/$(printf '%s' "$MAIN_ROOT" | sed 's|/|-|g')/$sid.jsonl"
+		# SEARCHED BY ID, not predicted. Claude Code names the directory after the folder the session STARTED
+		# in: for a session in a worktree that is the worktree's, and one that was moved keeps its first.
+		transcript="$(find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -maxdepth 2 -name "$sid.jsonl" 2>/dev/null | head -1)"
 	fi
 	[ -f "$transcript" ] || return 0
 	mtime="$(stat -f %m "$transcript" 2>/dev/null)" || return 0
@@ -1468,7 +1627,7 @@ grove_list() {
 	local stack_up="no"; grove_stack_running && stack_up="yes"
 	local i name dir url state notes
 
-	printf '%-20s  %-32s  %-42s  %s\n' "WORKTREE" "BRANCH" "SITE" "STATE"
+	printf '%-20s  %-32s  %-42s  %-8s  %s\n' "WORKTREE" "BRANCH" "SITE" "SESSION" "STATE"
 
 	if [ "$NAMING" = "slots" ]; then
 		i=1
@@ -1484,7 +1643,7 @@ grove_list() {
 				fi
 				state="free"
 				[ -n "$notes" ] && state="free ($notes)"
-				printf '%-20s  %-32s  %-42s  %s\n' "$name" "-" "-" "$state"
+				printf '%-20s  %-32s  %-42s  %-8s  %s\n' "$name" "-" "-" "-" "$state"
 				continue
 			fi
 			grove_list_row "$name" "$dir" "$stack_up"
@@ -1507,10 +1666,10 @@ grove_list() {
 }
 
 grove_list_row() { # <name> <dir> <stack-up>
-	local name="$1" dir="$2" stack_up="$3" branch state url idle bstate detail
+	local name="$1" dir="$2" stack_up="$3" branch state url idle bstate detail sid
 	branch="$(git -C "$dir" symbolic-ref --quiet --short HEAD 2>/dev/null || echo '(detached)')"
 	state="in use"
-	[ -n "$(grove_worktree_dirty "$dir")" ] && state="in use, uncommitted changes"
+	[ -n "$(grove_worktree_dirty "$dir"; grove_submodules_dirty "$dir")" ] && state="in use, uncommitted changes"
 	url="-"
 	if grove_has_site "$name"; then
 		url="$(grove_wt_url "$name")"
@@ -1548,11 +1707,13 @@ grove_list_row() { # <name> <dir> <stack-up>
 	else
 		state="$state, idle unknown"
 	fi
-	printf '%-20s  %-32s  %-42s  %s\n' "$name" "$branch" "$url" "$state"
+	# Eight characters tell two sessions apart by eye; `info` has the whole id and the command to resume it.
+	sid="$(grove_session_id "$dir")"
+	printf '%-20s  %-32s  %-42s  %-8s  %s\n' "$name" "$branch" "$url" "$(printf '%.8s' "${sid:--}")" "$state"
 }
 
 grove_info() { # <name>
-	local name="$1" wt branch ahead bstate detail built
+	local name="$1" wt branch ahead bstate detail built sub sid
 	wt="$(grove_wt_dir "$name")"
 	grove_is_worktree "$wt" || { printf 'error: %s is not a worktree\n' "$name" >&2; return 1; }
 	branch="$(git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null || echo '(detached)')"
@@ -1560,8 +1721,15 @@ grove_info() { # <name>
 	printf '\n  %-16s %s\n' "worktree" "$name"
 	printf '  %-16s %s\n' "path" "$wt"
 	printf '  %-16s %s\n' "branch" "$branch"
-	[ -n "$SUBMODULE" ] && printf '  %-16s %s\n' "submodule branch" "$(git -C "$wt/$SUBMODULE" symbolic-ref --quiet --short HEAD 2>/dev/null || echo '-')"
-	printf '  %-16s %s\n' "created" "$(grove_meta_get "$wt" CREATED)"
+	while IFS= read -r sub; do
+		[ -n "$sub" ] && [ -e "$wt/$sub/.git" ] || continue
+		printf '  %-16s %s (%s)\n' "submodule branch" "$(git -C "$wt/$sub" symbolic-ref --quiet --short HEAD 2>/dev/null || echo '-')" "$sub"
+	done <<EOF
+$SUBMODULES
+EOF
+	printf '  %-16s %s\n' "created" "$(grove_created "$wt")"
+	sid="$(grove_session_id "$wt")"
+	printf '  %-16s %s\n' "session" "${sid:+$sid — claude --resume }${sid:-unknown}"
 	printf '  %-16s %s\n' "profile" "$PLATFORM"
 
 	if grove_has_site "$name"; then
@@ -1604,7 +1772,7 @@ grove_info() { # <name>
 
 	ahead="$(git -C "$MAIN_ROOT" rev-list --count "HEAD..$branch" 2>/dev/null)"
 	printf '  %-16s %s\n' "commits to land" "${ahead:-?}"
-	local dirty; dirty="$(grove_worktree_dirty "$wt")"
+	local dirty; dirty="$(grove_worktree_dirty "$wt"; grove_submodules_dirty "$wt")"
 	printf '  %-16s %s\n' "working tree" "$([ -n "$dirty" ] && echo 'dirty' || echo 'clean')"
 
 	printf '\n  paths\n'

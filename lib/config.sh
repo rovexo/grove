@@ -33,7 +33,12 @@ grove_find_project_root() {
 	return 1
 }
 
-PROJECT_ROOT="$(grove_find_project_root "${GROVE_PROJECT_ROOT:-$PWD}")" || {
+# A hook runs wherever its session happens to stand, which may be outside the project; Claude Code names the
+# project it was started in. And two of the hooks fire on every edit and every start: with no project at all
+# they have nothing to do, which is not an error to report each time.
+PROJECT_ROOT="$(grove_find_project_root "${GROVE_PROJECT_ROOT:-$PWD}" \
+	|| { [ "${1:-}" = "hook" ] && [ -n "${CLAUDE_PROJECT_DIR:-}" ] && grove_find_project_root "$CLAUDE_PROJECT_DIR"; })" || {
+	case "${1:-} ${2:-}" in "hook on-edit"|"hook context") exit 0 ;; esac
 	printf 'error: no .grove.conf found in this directory or any parent.\n' >&2
 	printf '       Copy the template:  cp "$(brew --prefix grove)/templates/grove.conf.example" .grove.conf\n' >&2
 	exit 1
@@ -384,6 +389,13 @@ LOCAL_ZONE="${GROVE_LOCAL_ZONE:-ddev.site}"
 # A submodule that must become a LINKED WORKTREE rather than a clone — see the long note in
 # lib/worktree.sh. Empty for the projects that have none.
 SUBMODULE="${GROVE_SUBMODULE:-}"
+# More than one: GROVE_SUBMODULES=("path/one" "path/two"). Each gets a linked worktree and a branch of its own.
+# One path per line from here on; paths may hold spaces, and an empty list needs no special case.
+SUBMODULES="$SUBMODULE"
+if [ -n "${GROVE_SUBMODULES+set}" ] && [ "${#GROVE_SUBMODULES[@]}" -gt 0 ]; then
+	SUBMODULES="$(printf '%s\n' "${GROVE_SUBMODULES[@]}" | awk 'NF && !seen[$0]++')"
+	[ -n "$SUBMODULE" ] || SUBMODULE="$(printf '%s\n' "$SUBMODULES" | head -1)"
+fi
 # Which commit a worktree's submodule starts from. pinned: the one the project has recorded. checkout: the
 # one the main checkout's submodule stands on, for a project whose submodule runs ahead of the record.
 SUBMODULE_BASE="${GROVE_SUBMODULE_BASE:-pinned}"
@@ -399,8 +411,20 @@ DB_GRANT="${GROVE_DB_GRANT:-shared}"   # shared (the stack's own user) | own (pe
 # and, only with GROVE_SITE_REMOVE=1:  <command> remove <name>
 #
 # Removing is opt-in because such scripts often remove the git worktree too, which is grove's part here.
+#
+# GROVE_SITE_REMOVE may also be a command line of its own, for a project whose site grove builds but which
+# keeps something else per worktree. Called as  <command> <name>  before the worktree goes, with or without
+# a running stack.
 SITE_COMMAND="${GROVE_SITE_COMMAND:-}"
 SITE_REMOVE="${GROVE_SITE_REMOVE:-0}"
+
+# Which of a worktree's two names is THE address in the note, in `list` and in .grove-meta: the public one
+# (default) or `local`. Local is right where the public name is only for visitors from outside, and tests,
+# licences and sign-ins are bound to the local one.
+PRIMARY_NAME="${GROVE_PRIMARY_NAME:-public}"
+
+# A file of the project, copied into every worktree's note: what a session has to know that grove cannot.
+NOTE_FILE="${GROVE_NOTE_FILE:-}"
 
 # Which files `grove wire` derives. A project whose vhost carries rules no profile knows leaves `vhost` out
 # and keeps its own; the other three are the same shape everywhere.

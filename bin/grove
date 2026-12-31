@@ -9,7 +9,7 @@
 #   unpublish  give it back: matcher, registry row, and the zone if it was the last (no root)
 #
 # The worktree half — one isolated checkout, database and URL per session:
-#   create list info shell provision sync-db merge remove prune-merged wire
+#   create list info shell provision sync-db merge merge-abort remove prune-merged wire
 #   hook create|remove|context|on-edit
 #
 # THE HOOKS ARE THE INTERFACE THAT MATTERS. An AI session never types `grove create`: Claude Code
@@ -54,6 +54,7 @@ case "${1:-}" in
 		printf '  grove provision <name>    give a site-less worktree its site after the fact\n'
 		printf '  grove sync-db <name>      re-seed its database from the main one\n'
 		printf '  grove merge <name> [--keep]   land the work; release it unless --keep\n'
+		printf '  grove merge-abort         drop a landing that stopped on a conflict; the branches keep everything\n'
 		printf '  grove remove <name> [-f]  release without merging\n'
 		printf '  grove prune-merged        delete worktree branches whose commits have all landed\n'
 		printf '  grove wire [--check]      derive the vhost, hostnames, self-connect and sync-ignore list;\n'
@@ -1248,6 +1249,7 @@ case "${1:-status}" in
 	sync-db|reseed)  need sync-db "${2:-}"; grove_sync_db "$2" ;;
 	merge)           need merge "${2:-}"; grove_merge "$2" "${3:-}" ;;
 	remove|rm)       need remove "${2:-}"; grove_remove "$2" "${3:-}" ;;
+	merge-abort)     grove_merge_abort ;;
 	prune-merged)    grove_prune_merged ;;
 	wire)            grove_wire "${2:-}" ;;
 
