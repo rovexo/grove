@@ -53,6 +53,13 @@ GROVE_ACME_EMAIL="you@example.com"
 # How the proxy reaches this stack. DDEV terminates TLS on its own port, hence https.
 #GROVE_UPSTREAM_SCHEME="https"
 
+# How the names reach this computer. proxy (default): the machine's own Caddy, a certificate from
+# `grove cert`, ports forwarded on the router. tunnel: a Cloudflare Tunnel in a container, with
+# Cloudflare's certificate; then GROVE_UPSTREAM_PORT and GROVE_ACME_EMAIL are not needed. Cloudflare's
+# free certificate covers one level (*.example.com); *.dev.example.com needs its Advanced Certificate
+# Manager. The public name reaches a "local" app in X-Forwarded-Host.
+#GROVE_PUBLISH="tunnel"
+
 # Publish the main site as well, as <project>.<zone>.
 #GROVE_PUBLIC_MAIN="1"
 

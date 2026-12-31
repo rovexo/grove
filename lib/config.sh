@@ -97,6 +97,13 @@ ZONE="${GROVE_ZONE:-}"
 UPSTREAM_PORT="${GROVE_UPSTREAM_PORT:-}"
 ACME_EMAIL="${GROVE_ACME_EMAIL:-}"
 
+# What a tunnel needs: no port, no contact
+grove_require_zone() {
+	[ -n "${GROVE_ZONE:-}" ] && [ -n "${GROVE_PROJECT:-}" ] && return 0
+	printf 'error: .grove.conf needs GROVE_PROJECT and GROVE_ZONE\n' >&2
+	exit 1
+}
+
 # The ACME contact is asked for only by what registers with the certificate authority (it passes the name):
 # the certificate is the zone's, so a project that joins one has nobody to introduce itself to.
 grove_require_public() { # [GROVE_ACME_EMAIL]

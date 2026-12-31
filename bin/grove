@@ -41,6 +41,10 @@ case "${1:-}" in
 		printf '                            certificate store and renewal timer   sudo re-run if a\n'
 		printf '                            [--force] ignores a stale registry    LaunchDaemon is installed)\n'
 		printf '  sudo grove publish-timer  install the zone renewal timer         (root, once per zone)\n\n'
+		printf 'Public hosting through a Cloudflare Tunnel (GROVE_PUBLISH="tunnel"): no sudo, no certificate\n'
+		printf '  grove tunnel setup        sign in and make the tunnel          (once per zone)\n'
+		printf '  grove tunnel dns [--yes]  send the zone'\''s names through it   (once; shows first)\n'
+		printf '  grove publish | unpublish | status    as above\n\n'
 		printf 'Worktrees\n'
 		printf '  grove create <name>       branch + worktree + site. No sudo, no prompts.\n'
 		printf '  grove list                every worktree: branch, URL, database, idle time\n'
@@ -67,6 +71,8 @@ PKG_DIR="${GROVE_PKG_DIR:-$(cd "$(dirname "$(readlink "${BASH_SOURCE[0]}" || pri
 . "$PKG_DIR/lib/worktree.sh"     # also resolves MAIN_ROOT — the MAIN checkout, even from inside a worktree
 # shellcheck source=../lib/hooks.sh
 . "$PKG_DIR/lib/hooks.sh"
+# shellcheck source=../lib/tunnel.sh
+. "$PKG_DIR/lib/tunnel.sh"
 
 
 C_BOLD=$'\033[1m'; C_OFF=$'\033[0m'; C_GREEN=$'\033[32m'; C_RED=$'\033[31m'; C_YEL=$'\033[33m'
@@ -1179,9 +1185,24 @@ cmd_unpublish_zone() {
 
 need() { [ -n "${2:-}" ] || die "usage: grove $1 <worktree>  (grove list shows them)"; }
 
+if [ "$PUBLISH" = "tunnel" ]; then
+	case "${1:-}" in
+	status)          tunnel_status; exit ;;
+	publish|install) tunnel_publish; exit ;;
+	unpublish)       tunnel_unpublish; exit ;;
+	cert|unpublish-zone|publish-timer) die "not needed with a tunnel: Cloudflare holds the certificate" ;;
+	esac
+fi
+
 case "${1:-status}" in
 	# --- the public half ---
 	status)          cmd_status ;;
+	tunnel)
+		case "${2:-}" in
+		setup) tunnel_setup ;;
+		dns)   tunnel_dns "${3:-}" ;;
+		*)     die "usage: grove tunnel setup | dns [--yes]" ;;
+		esac ;;
 	cert)            cmd_cert ;;
 	publish|install) cmd_install ;;
 	unpublish)       shift; cmd_unpublish "$@" ;;

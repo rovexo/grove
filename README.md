@@ -63,6 +63,9 @@ so even the root-owned `renew.log` the timer wrote is yours to delete. The singl
 whole lifecycle is the LaunchDaemon: `/Library/LaunchDaemons` is root's, so `grove unpublish-zone`
 does everything else, then names that one step.
 
+**Or through a Cloudflare Tunnel** (`GROVE_PUBLISH="tunnel"`), which needs none of the above on the machine:
+`grove tunnel setup` once per zone, `grove publish` per project, `grove tunnel dns --yes` to change the names over.
+
 **Worktrees** — one isolated checkout, database and URL per session:
 
 | | |
@@ -106,6 +109,7 @@ inside its existing block for the zone instead of adding a competing block.
 
 ```bash
 tests/unpublish.sh     # publishing and taking back
+tests/tunnel.sh        # publishing through a Cloudflare Tunnel, with stubs
 tests/platforms.sh     # main names, local Host, site commands, wire --check, sync patterns
 ```
 

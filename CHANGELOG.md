@@ -5,6 +5,9 @@
 For projects that share a zone and a computer but not a platform. Nothing changes for a project that sets
 none of the new values.
 
+- **`GROVE_PUBLISH="tunnel"`** publishes through a Cloudflare Tunnel: one small container per zone, made by
+  `grove tunnel setup`. No certificate, no renewal, no forwarded ports, no address to follow, no proxy in macOS, no
+  sudo and no pinned port. A name nobody claims answers 404.
 - **`GROVE_PUBLIC_MAIN=1`** publishes the main site too, as `<project>.<zone>`.
 - **`GROVE_UPSTREAM_HOST="local"`** for apps that keep their address in their settings (WordPress, Magento): they
   hear the stack's local name, and get the public one in the header `GROVE_PUBLIC_HOST_HEADER` names.
