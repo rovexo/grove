@@ -1,8 +1,8 @@
 class Grove < Formula
   desc "Per-worktree dev sites on real public HTTPS subdomains behind one wildcard certificate"
   homepage "https://github.com/rovexo/grove"
-  url "https://github.com/rovexo/grove/archive/refs/tags/v0.3.0.tar.gz"
-  sha256 "05aedf94b787de60941d86ec416b7bfe9a8ef2888fb3ecde413b82d2cbc7c379"
+  url "https://github.com/rovexo/grove/archive/refs/tags/v0.3.1.tar.gz"
+  sha256 "1becfda6a241a18fde356e4e9bdd088a0e81f81807a42d73b84169679b423c11"
   license "MIT"
 
   # System tools grove shells out to. Homebrew is the right packager precisely because it can
