@@ -43,6 +43,8 @@ case "${1:-}" in
 		printf '  sudo grove publish-timer  install the zone renewal timer         (root, once per zone)\n\n'
 		printf 'Public hosting through a Cloudflare Tunnel (GROVE_PUBLISH="tunnel"): no sudo, no certificate\n'
 		printf '  grove tunnel setup        sign in and make the tunnel          (once per zone)\n'
+		printf '  grove tunnel add <name>   publish one freely named worktree     (GROVE_NAMING="free")\n'
+		printf '  grove tunnel remove <name>   …and take it back, with its DNS record\n'
 		printf '  grove publish | unpublish | status    as above\n\n'
 		printf 'Worktrees\n'
 		printf '  grove create <name>       branch + worktree + site. No sudo, no prompts.\n'
@@ -60,7 +62,7 @@ case "${1:-}" in
 		printf '  grove hook create | remove | context | on-edit\n\n'
 		printf 'Reads .grove.conf from this directory or any parent.\n'
 		exit 0 ;;
-	-V|--version) printf 'grove 0.3.0\n'; exit 0 ;;
+	-V|--version) printf 'grove 0.3.1\n'; exit 0 ;;
 esac
 
 PKG_DIR="${GROVE_PKG_DIR:-$(cd "$(dirname "$(readlink "${BASH_SOURCE[0]}" || printf '%s' "${BASH_SOURCE[0]}")")/.." && pwd)}"
@@ -1199,7 +1201,8 @@ case "${1:-status}" in
 	tunnel)
 		case "${2:-}" in
 		setup) tunnel_setup ;;
-		*)     die "usage: grove tunnel setup" ;;
+		add|remove) tunnel_name "$2" "${3:-}" ;;
+		*)     die "usage: grove tunnel setup | add <worktree> | remove <worktree>" ;;
 		esac ;;
 	cert)            cmd_cert ;;
 	publish|install) cmd_install ;;
