@@ -18,6 +18,7 @@ echo "\$*" >>"$S/log"
 case "\$*" in
 "inspect -f"*) [ -f "$S/up" ] && echo true ;;
 *"ingress validate"*) [ ! -f "$S/invalid" ] ;;
+*"route dns"*) if [ -f "$S/taken" ]; then echo "record exists"; exit 1; fi ;;
 "run -d"*) touch "$S/up"; echo id ;;
 "rm -f"*) rm -f "$S/up" ;;
 esac
@@ -29,14 +30,16 @@ project() { mkdir -p "$S/$1"; cat >"$S/$1/.grove.conf"; git -C "$S/$1" init -q -
 g() { local p="$1"; shift; GROVE_TUNNEL_DIR="$S/t" GROVE_PROJECT_ROOT="$S/$p" "$HERE/bin/grove" "$@" 2>&1; }
 project shop <<'EOF'
 GROVE_PROJECT="shop"
-GROVE_ZONE="dev.example.test"
+GROVE_ZONE="example.test"
+GROVE_PUBLIC_PREFIX="dev-"
 GROVE_PUBLISH="tunnel"
 GROVE_PUBLIC_MAIN=1
 GROVE_SLOTS=2
 EOF
 project blog <<'EOF'
 GROVE_PROJECT="blog"
-GROVE_ZONE="dev.example.test"
+GROVE_ZONE="example.test"
+GROVE_PUBLIC_PREFIX="dev-"
 GROVE_PUBLISH="tunnel"
 GROVE_PUBLIC_MAIN=1
 GROVE_SLOTS=1
@@ -48,9 +51,9 @@ printf '{"AccountTag":"a","TunnelSecret":"s","TunnelID":"11111111-2222-3333-4444
 has "publish" "shop is served" "$(g shop publish)"
 g blog publish >/dev/null
 c="$(cat "$S/t/config.yml")"
-has "the main name" "hostname: shop.dev.example.test" "$c"
-has "a slot's name" "hostname: wt2-shop.dev.example.test" "$c"
-hasnt "no slot that is not there" "wt3-shop" "$c"
+has "the main name" "hostname: dev-shop.example.test" "$c"
+has "a slot's name" "hostname: dev-shop-wt2.example.test" "$c"
+hasnt "no slot that is not there" "shop-wt3" "$c"
 has "the web container by its name, no port of the computer" "service: https://ddev-shop-web:443" "$c"
 has "the second project beside the first" "service: https://ddev-blog-web:443" "$c"
 has "the local name for an app that wants it" "httpHostHeader: blog-wt1.ddev.site" "$c"
@@ -59,16 +62,19 @@ hasnt "not for the others" "httpHostHeader: shop" "$c"
 is "a name nobody claims gets 404, last" "  - service: http_status:404" "$(tail -1 "$S/t/config.yml")"
 has "the container comes back after a restart" "--restart unless-stopped" "$(cat "$S/log")"
 g shop publish >/dev/null; is "publishing twice changes nothing" "$c" "$(cat "$S/t/config.yml")"
-has "status" "https://shop.dev.example.test/ answers 200" "$(g shop status)"
+has "status" "https://dev-shop.example.test/ answers 200" "$(g shop status)"
 sed -i.bak 's/SLOTS=2/SLOTS=3/' "$S/shop/.grove.conf"
 has "status sees names that changed" "names changed since" "$(g shop status)"
 touch "$S/invalid"; has "rules that are not valid are refused" "nothing was changed" "$(g shop publish)"
 is "…and the running ones stay" "$c" "$(cat "$S/t/config.yml")"; rm "$S/invalid"
-: >"$S/log"; has "dns alone only shows" "Nothing was changed" "$(g shop tunnel dns)"
-hasnt "…and calls nothing" "route dns" "$(cat "$S/log")"
-g shop tunnel dns --yes >/dev/null; has "dns --yes changes the wildcard" "route dns --overwrite-dns 11111111-2222-3333-4444-555555555555 *.dev.example.test" "$(cat "$S/log")"
+l="$(cat "$S/log")"
+has "each name gets its record" "route dns 11111111-2222-3333-4444-555555555555 dev-shop-wt2.example.test" "$l"
+is "…once, however often it is published" 1 "$(grep -c 'route dns .* dev-shop-wt2.example.test' "$S/log")"
+hasnt "never the domain's wildcard" "*.example.test" "$l"
+hasnt "never over another record" "overwrite" "$l"
+touch "$S/taken"; has "a name with another record is reported" "no DNS record for dev-shop-wt3" "$(g shop publish)"; rm "$S/taken"
 g shop unpublish >/dev/null; c="$(cat "$S/t/config.yml")"
-hasnt "unpublish takes the project away" "shop.dev" "$c"; has "…and leaves the other" "blog.dev" "$c"
+hasnt "unpublish takes the project away" "dev-shop" "$c"; has "…and leaves the other" "dev-blog" "$c"
 has "no certificate to issue" "Cloudflare holds the certificate" "$(g shop cert)"
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"; [ "$fail" -eq 0 ]

@@ -74,7 +74,12 @@ grove_wt_container_dir() { printf '%s/%s/%s' "$CONTAINER_ROOT" "$WORKTREES_REL" 
 # Public: one label under the zone. NOT wt1.project.zone — DNS and TLS wildcards match exactly one
 # label, so a two-level name is reachable by neither the wildcard record nor the wildcard
 # certificate. Everything flat, always.
-grove_wt_host()  { printf '%s-%s.%s' "$1" "$PROJECT" "$ZONE"; }
+# The same name as a regular expression, with the given expression where the worktree is
+grove_public_re() { # <expression>
+	if [ -n "${GROVE_PUBLIC_PREFIX:-}" ]; then printf '%s-%s\\.%s' "$(grove_re "$GROVE_PUBLIC_PREFIX$PROJECT")" "$1" "$(grove_re "$ZONE")"
+	else printf '%s-%s\\.%s' "$1" "$(grove_re "$PROJECT")" "$(grove_re "$ZONE")"; fi
+}
+grove_wt_host()  { grove_public_host "$1"; }
 grove_wt_local_host() { printf '%s-%s.%s' "$PROJECT" "$1" "$LOCAL_ZONE"; }
 grove_wt_url()   { if [ -n "$ZONE" ]; then printf 'https://%s' "$(grove_wt_host "$1")"; else printf 'https://%s' "$(grove_wt_local_host "$1")"; fi; }
 
@@ -131,7 +136,9 @@ grove_worktree_dirty() {
 
 		case "$path" in
 		WORKTREE-SITE.md|CLAUDE.local.md|.grove-meta|.grove-provision-pending|.grove-provision-lock) continue ;;
-		.claude/settings.json|.claude/hooks|.claude/hooks/*) continue ;;
+		# grove copies these from the main checkout. Only as long as they are that copy: an edit made here is work.
+		.claude/settings.json|.claude/hooks|.claude/hooks/*)
+			diff -rq "$MAIN_ROOT/$path" "$wt/$path" >/dev/null 2>&1 && continue ;;
 		esac
 		if [ -n "$SUBMODULE" ] && [ "$path" = "$SUBMODULE" ]; then continue; fi
 		# The platform config file, at ANY status rather than only untracked: grove rewrites it for
@@ -389,7 +396,7 @@ grove_db_seed() { # <name>
 	local rewrite pub
 	rewrite="s/$(grove_re "$(grove_main_host)")/$(grove_wt_local_host "$wt")/g"
 	if [ -n "$ZONE" ]; then
-		pub="${GROVE_MAIN_PUBLIC_HOST:-$PROJECT.$ZONE}"
+		pub="${GROVE_MAIN_PUBLIC_HOST:-$(grove_public_host)}"
 		rewrite="$rewrite;s/$(grove_re "$pub")/$(grove_wt_host "$wt")/g"
 	fi
 
@@ -665,6 +672,7 @@ grove_create() { # <name> [<base-ref>] [<session-id>] [<transcript>]
 	if [ -n "$SUBMODULE" ]; then
 		local sub_main="$MAIN_ROOT/$SUBMODULE" sub_wt="$wt/$SUBMODULE" pinned
 		pinned="$(git -C "$wt" rev-parse --verify --quiet "HEAD:$SUBMODULE" 2>/dev/null)"
+		[ "$SUBMODULE_BASE" = "checkout" ] && pinned="$(git -C "$sub_main" rev-parse HEAD)"
 		if [ -z "$pinned" ] || ! git -C "$sub_main" cat-file -e "${pinned}^{commit}" 2>/dev/null; then
 			# The base commit pins a submodule commit this machine has never seen (someone else's
 			# push). Falling back to the local submodule HEAD gives a working site; the gitlink then
@@ -1723,9 +1731,9 @@ grove_wire_self_connect() {
 		i=1
 		while [ "$i" -le "$SLOTS" ]; do printf '      - "%s-wt%s.%s:127.0.0.1"\n' "$PROJECT" "$i" "$LOCAL_ZONE"; i=$((i + 1)); done
 		if [ -n "$ZONE" ]; then
-			[ "${GROVE_PUBLIC_MAIN:-0}" = "1" ] && printf '      - "%s.%s:127.0.0.1"\n' "$PROJECT" "$ZONE"
+			[ "${GROVE_PUBLIC_MAIN:-0}" = "1" ] && printf '      - "%s:127.0.0.1"\n' "$(grove_public_host)"
 			i=1
-			while [ "$i" -le "$SLOTS" ]; do printf '      - "wt%s-%s.%s:127.0.0.1"\n' "$i" "$PROJECT" "$ZONE"; i=$((i + 1)); done
+			while [ "$i" -le "$SLOTS" ]; do printf '      - "%s:127.0.0.1"\n' "$(grove_public_host "wt$i")"; i=$((i + 1)); done
 		fi
 	} >"$out"
 	grove_wire_put "$f" <"$out"
@@ -1759,13 +1767,13 @@ grove_wire_vhost() {
 map \$host \$grovewt {
     ~^$(grove_re "$PROJECT")-(?<localwt>wt[0-9]+)\.$(grove_re "$LOCAL_ZONE")\$   \$localwt;
 EOF
-		[ -n "$ZONE" ] && printf '    ~^(?<publicwt>wt[0-9]+)-%s\\.%s$   $publicwt;\n' "$(grove_re "$PROJECT")" "$(grove_re "$ZONE")"
+		[ -n "$ZONE" ] && printf '    ~^%s$   $publicwt;\n' "$(grove_public_re '(?<publicwt>wt[0-9]+)')"
 		cat <<EOF
     default                                                     "";
 }
 
 server {
-    server_name ~^$(grove_re "$PROJECT")-wt[0-9]+\.$(grove_re "$LOCAL_ZONE")\$$([ -n "$ZONE" ] && printf '\n                ~^wt[0-9]+-%s\\.%s$' "$(grove_re "$PROJECT")" "$(grove_re "$ZONE")");
+    server_name ~^$(grove_re "$PROJECT")-wt[0-9]+\.$(grove_re "$LOCAL_ZONE")\$$([ -n "$ZONE" ] && printf '\n                ~^%s$' "$(grove_public_re 'wt[0-9]+')");
     root $root;
 
     # A worktree is a seeded copy of a real site on a guessable public name. Keep it out of search

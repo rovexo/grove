@@ -7,8 +7,9 @@
 # to follow, no proxy in macOS and no sudo. The container is on the stack's own network and reaches each
 # project's web container by name: no pinned ports either.
 #
-# Cloudflare's free certificate covers *.<domain>, not *.dev.<domain>: a zone one level deeper needs its
-# Advanced Certificate Manager.
+# Cloudflare's free certificate covers *.<domain>, not *.dev.<domain>. So the names stand directly under the
+# domain, with GROVE_PUBLIC_PREFIX to tell them from its others. Each gets a DNS record of its own, never a
+# wildcard, and a record that is there already is never overwritten: the domain is not grove's.
 #
 #   <store>/tunnel/cert.pem           the login (cloudflared's own file)
 #   <store>/tunnel/credentials.json   the tunnel's key
@@ -33,20 +34,15 @@ tunnel_id() { sed -n 's/.*"TunnelID":"\([0-9a-f-]*\)".*/\1/p' "$TUNNEL_DIR/crede
 
 tunnel_running() { [ "$(docker inspect -f '{{.State.Running}}' "$TUNNEL_NAME" 2>/dev/null)" = "true" ]; }
 
-# The local name behind a public one: wt1-shop.<zone> is shop-wt1.<local zone>
-tunnel_local_name() { # <public name>
-	local label="${1%."$ZONE"}"
-	[ "$label" = "$PROJECT" ] && { printf '%s.%s' "$PROJECT" "$LOCAL_ZONE"; return; }
-	printf '%s-%s.%s' "$PROJECT" "${label%-"$PROJECT"}" "$LOCAL_ZONE"
-}
-
 # Exact names: a tunnel's rules know "*." at the front and no other wildcard.
 tunnel_rules() {
-	local host
-	for host in $(grove_host_list); do
+	local wt host
+	for wt in ${GROVE_PUBLIC_MAIN:+main} $(seq -f 'wt%g' 1 "$SLOTS"); do
+		if [ "$wt" = main ]; then wt=""; [ "$GROVE_PUBLIC_MAIN" = "1" ] || continue; fi
+		host="$(grove_public_host "$wt")"
 		printf '  - hostname: %s\n    service: %s\n    originRequest:\n      noTLSVerify: true\n' "$host" "$TUNNEL_SERVICE"
 		# The app hears its local name; cloudflared puts the visitor's name in X-Forwarded-Host, over anything sent
-		[ "$UPSTREAM_HOST" = "local" ] && printf '      httpHostHeader: %s\n' "$(tunnel_local_name "$host")"
+		[ "$UPSTREAM_HOST" = "local" ] && printf '      httpHostHeader: %s\n' "$PROJECT${wt:+-$wt}.$LOCAL_ZONE"
 	done
 	return 0
 }
@@ -97,23 +93,21 @@ tunnel_setup() {
 		chmod 600 "$TUNNEL_DIR/credentials.json"
 	}
 	ok "tunnel $TUNNEL_NAME ($(tunnel_id))"
-	printf '\nNext: grove publish in each project, then  grove tunnel dns  to send the names there.\n'
+	printf '\nNext: grove publish in each project.\n'
 }
 
-# The moment the names change over. Shows what is there first, since that is what a way back needs.
-tunnel_dns() { # [--yes]
-	grove_require_zone
-	[ -n "$(tunnel_id)" ] || die "no tunnel yet: grove tunnel setup"
-	local name
-	printf 'Now:\n'
-	for name in "$ZONE" "*.$ZONE"; do printf '  %-28s %s\n' "$name" "$(dig +short "${name/\*/grove-probe}" | tr '\n' ' ')"; done
-	printf 'Then:\n  both a proxied CNAME to %s.cfargotunnel.com\n' "$(tunnel_id)"
-	[ "${1:-}" = "--yes" ] || { printf '\nNothing was changed. To do it:  grove tunnel dns --yes\nWhatever else writes these records (an address updater) has to stop first.\n'; return 0; }
-	tunnel_running || die "the tunnel is not running: grove publish first"
-	for name in "$ZONE" "*.$ZONE"; do
-		tunnel_client tunnel route dns --overwrite-dns "$(tunnel_id)" "$name" || die "the record for $name was not changed"
+# One record per name, once: those made are noted. cloudflared refuses a name that has another record.
+tunnel_records() {
+	local host out rc=0
+	for host in $(grove_host_list); do
+		grep -qxF "$host" "$TUNNEL_DIR/records" 2>/dev/null && continue
+		if out="$(tunnel_client tunnel route dns "$(tunnel_id)" "$host" 2>&1)"; then
+			printf '%s\n' "$host" >>"$TUNNEL_DIR/records"
+		else
+			bad "no DNS record for $host: $(printf '%s' "$out" | tail -1)"; rc=1
+		fi
 	done
-	ok "$ZONE and *.$ZONE go through the tunnel"
+	return "$rc"
 }
 
 tunnel_publish() {
@@ -123,6 +117,7 @@ tunnel_publish() {
 	cp "$TUNNEL_DIR/sites/"* "$new/" 2>/dev/null
 	tunnel_rules >"$new/$PROJECT"
 	tunnel_apply "$new"; rm -rf "$new"
+	tunnel_records || return 1
 	ok "$PROJECT is served by the tunnel: $(grove_host_list)"
 }
 
@@ -132,7 +127,7 @@ tunnel_unpublish() {
 	local new; new="$(mktemp -d)" || die "could not create a temp folder"
 	cp "$TUNNEL_DIR/sites/"* "$new/"; rm -f "$new/$PROJECT"
 	tunnel_apply "$new"; rm -rf "$new"
-	ok "$PROJECT is no longer served; its names answer 404"
+	ok "$PROJECT is no longer served; its names answer 404 (their DNS records stay: remove them at Cloudflare if they are not to come back)"
 }
 
 tunnel_status() {
@@ -147,7 +142,7 @@ tunnel_status() {
 	host="$(grove_host_list)"; host="${host%% *}"
 	code="$(curl -s -o /dev/null --max-time 15 -w '%{http_code}' "https://$host/" 2>/dev/null)"
 	case "$code" in
-	000) bad "https://$host/ does not answer (DNS: grove tunnel dns; certificate: does Cloudflare's cover *.$ZONE?)"; rc=1 ;;
+	000) bad "https://$host/ does not answer (a new name takes a minute; else: grove publish)"; rc=1 ;;
 	5*)  bad "https://$host/ answers $code: is the project started?"; rc=1 ;;
 	*)   ok "https://$host/ answers $code" ;;
 	esac

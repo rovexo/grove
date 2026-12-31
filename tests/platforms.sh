@@ -166,5 +166,36 @@ is "publishing twice leaves one block" 1 "$(grep -c '# keeps — added by grove'
 g keeps unpublish >/dev/null
 is "unpublish gives the name back" "first host=keeps.$ZONE public=None" "$(ask "keeps.$ZONE")"
 
+
+echo "the stack stopped: worktrees only, and nothing started"
+mv "$S/bin/ddev" "$S/bin/ddev.running"
+printf '#!/bin/sh\necho "$*" >>"%s/ddev.log"\ncase "$1" in describe) echo %s ;; *) exit 1 ;; esac\n' "$S" "'{\"raw\":{\"status\":\"stopped\"}}'" >"$S/bin/ddev"; chmod +x "$S/bin/ddev"
+c() { git -C "$1" -c user.name=t -c user.email=t@example.test -c protocol.file.allow=always "${@:2}"; }
+git init -q -b master "$S/comp"; c "$S/comp" commit -q --allow-empty -m one
+project ahead <<EOF
+GROVE_PROJECT="ahead"
+GROVE_ZONE="$ZONE"
+GROVE_PLATFORM="laravel"
+GROVE_SUBMODULE="cbx"
+GROVE_SUBMODULE_BASE="checkout"
+GROVE_SITE_COMMAND="tools/site.sh"
+GROVE_PATHS=()
+EOF
+mkdir -p "$S/ahead/.claude/hooks"; echo '{}' >"$S/ahead/.claude/settings.json"; echo one >"$S/ahead/.claude/hooks/h.sh"
+c "$S/ahead" submodule add -q "$S/comp" cbx 2>/dev/null; c "$S/ahead" add -A; c "$S/ahead" commit -q -m sub
+c "$S/ahead/cbx" switch -q -c laravel-host; c "$S/ahead/cbx" commit -q --allow-empty -m ahead
+tip="$(git -C "$S/ahead/cbx" rev-parse HEAD)"
+g ahead create work >/dev/null; is "create" 0 $?
+W="$S/ahead/.claude/worktrees/wt1"
+is "the submodule starts where the main checkout stands" "$tip" "$(git -C "$W/cbx" rev-parse HEAD)"
+p="$(printf '{"name":"hooked","cwd":"%s"}' "$S/ahead" | (cd "$S/ahead" && "$G" hook create) 2>/dev/null)"
+is "the hook makes a worktree and answers with its path" yes "$([ -n "$p" ] && [ -e "$p/.git" ] && echo yes || echo no)"
+echo x >"$W/new.txt"; g ahead remove wt1 >/dev/null; is "remove refuses uncommitted work" 1 $?; rm "$W/new.txt"
+echo x >"$W/cbx/new.txt"; g ahead remove wt1 >/dev/null; is "…in the submodule too" 1 $?; rm "$W/cbx/new.txt"
+echo two >"$W/.claude/hooks/h.sh"; g ahead remove wt1 >/dev/null; is "…and an edited hook" 1 $?
+printf '{"worktree_path":"%s"}' "$W" | (cd "$S/ahead" && "$G" hook remove) >/dev/null 2>&1; is "the remove hook keeps it" yes "$([ -e "$W/.git" ] && echo yes || echo no)"
+echo one >"$W/.claude/hooks/h.sh"; g ahead remove wt1 >/dev/null; is "clean, it goes" no "$([ -e "$W" ] && echo yes || echo no)"
+is "ddev was asked for its state and nothing else" "describe -j" "$(sort -u "$S/ddev.log")"
+
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

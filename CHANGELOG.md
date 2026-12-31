@@ -8,6 +8,9 @@ none of the new values.
 - **`GROVE_PUBLISH="tunnel"`** publishes through a Cloudflare Tunnel: one small container per zone, made by
   `grove tunnel setup`. No certificate, no renewal, no forwarded ports, no address to follow, no proxy in macOS, no
   sudo and no pinned port. A name nobody claims answers 404.
+- **`GROVE_PUBLIC_PREFIX="dev-"`** makes the names `dev-<project>[-<worktree>].<domain>`, which Cloudflare's free
+  certificate covers directly under a company's domain. The tunnel makes one DNS record per name, never a wildcard,
+  and never overwrites one.
 - **`GROVE_PUBLIC_MAIN=1`** publishes the main site too, as `<project>.<zone>`.
 - **`GROVE_UPSTREAM_HOST="local"`** for apps that keep their address in their settings (WordPress, Magento): they
   hear the stack's local name, and get the public one in the header `GROVE_PUBLIC_HOST_HEADER` names.
@@ -19,6 +22,9 @@ none of the new values.
 - **`grove wire --check`** compares and writes nothing; exit 1 when a file is out of date.
 - **`grove status`** warns about a hand-written site block that wins over grove's, and about a main name nobody claims.
 - **Profiles `laravel` and `symfony`.**
+- **`GROVE_SUBMODULE_BASE="checkout"`** starts a worktree's submodule from the commit the main checkout stands on.
+- **An edit to `.claude/settings.json` or `.claude/hooks/` counts as uncommitted work.** `remove` skipped both
+  because grove copies them in, and so destroyed changes made there without a word.
 - **`GROVE_ACME_EMAIL` is required only by what registers with the certificate authority**, so a project that joins
   an existing zone no longer needs one.
 

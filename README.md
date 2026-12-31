@@ -64,7 +64,7 @@ whole lifecycle is the LaunchDaemon: `/Library/LaunchDaemons` is root's, so `gro
 does everything else, then names that one step.
 
 **Or through a Cloudflare Tunnel** (`GROVE_PUBLISH="tunnel"`), which needs none of the above on the machine:
-`grove tunnel setup` once per zone, `grove publish` per project, `grove tunnel dns --yes` to change the names over.
+`grove tunnel setup` once per zone, `grove publish` per project, which also makes the DNS records.
 
 **Worktrees** — one isolated checkout, database and URL per session:
 

@@ -55,10 +55,13 @@ GROVE_ACME_EMAIL="you@example.com"
 
 # How the names reach this computer. proxy (default): the machine's own Caddy, a certificate from
 # `grove cert`, ports forwarded on the router. tunnel: a Cloudflare Tunnel in a container, with
-# Cloudflare's certificate; then GROVE_UPSTREAM_PORT and GROVE_ACME_EMAIL are not needed. Cloudflare's
-# free certificate covers one level (*.example.com); *.dev.example.com needs its Advanced Certificate
-# Manager. The public name reaches a "local" app in X-Forwarded-Host.
+# Cloudflare's certificate; then GROVE_UPSTREAM_PORT and GROVE_ACME_EMAIL are not needed, and
+# GROVE_ZONE is the domain itself, since the free certificate covers one level (*.example.com). The
+# public name reaches a "local" app in X-Forwarded-Host.
 #GROVE_PUBLISH="tunnel"
+
+# dev-<project>.<zone> and dev-<project>-<worktree>.<zone>, instead of <worktree>-<project>.<zone>
+#GROVE_PUBLIC_PREFIX="dev-"
 
 # Publish the main site as well, as <project>.<zone>.
 #GROVE_PUBLIC_MAIN="1"
@@ -103,6 +106,9 @@ GROVE_ACME_EMAIL="you@example.com"
 # leaves it empty, and `git submodule update --init` clones from origin — which need not have the
 # pinned commit when submodule work is committed locally and pushed rarely.
 #GROVE_SUBMODULE="path/to/submodule"
+# Its first commit: the one the project has recorded (pinned, default), or the one the main checkout's
+# submodule stands on (checkout).
+#GROVE_SUBMODULE_BASE="checkout"
 
 #GROVE_DB_SEED="clone"     # clone | empty | none
 #GROVE_DB_GRANT="shared"   # shared (the stack's own user) | own (per-worktree user)

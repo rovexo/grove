@@ -201,6 +201,17 @@ RENEW_SCRIPT="$CERT_DIR/renew.sh"
 
 # The host pattern this project claims, for display and for documentation. Every name it covers is
 # ONE label under the zone, which is what the wildcard certificate and the wildcard DNS record match.
+# The public name of a worktree, or of the main site. Without a prefix: wt1-shop.<zone>, under a zone that is
+# there for nothing else. With GROVE_PUBLIC_PREFIX="dev-": dev-shop-wt1.<zone>, the local name with a word in
+# front, so that the names can stand beside others directly under a company's domain.
+grove_public_host() { # [<worktree>]
+	if [ -n "${GROVE_PUBLIC_PREFIX:-}" ]; then
+		printf '%s%s%s.%s' "$GROVE_PUBLIC_PREFIX" "$PROJECT" "${1:+-$1}" "$ZONE"
+	else
+		printf '%s%s.%s' "${1:+$1-}" "$PROJECT" "$ZONE"
+	fi
+}
+
 HOST_PATTERN="${GROVE_HOST_PATTERN:-*-${PROJECT}.${ZONE}}"
 
 # The CONCRETE hostnames the proxy matches on — and they must be concrete.
@@ -218,17 +229,17 @@ HOST_PATTERN="${GROVE_HOST_PATTERN:-*-${PROJECT}.${ZONE}}"
 # a disposable copy, the main site is the one people keep real work in, so publishing it is a decision.
 grove_host_list() {
 	local i out=""
-	[ "${GROVE_PUBLIC_MAIN:-0}" = "1" ] && out=" ${PROJECT}.${ZONE}"
+	[ "${GROVE_PUBLIC_MAIN:-0}" = "1" ] && out=" $(grove_public_host)"
 	i=1
 	while [ "$i" -le "${GROVE_SLOTS:-5}" ]; do
-		out="$out wt$i-${PROJECT}.${ZONE}"
+		out="$out $(grove_public_host "wt$i")"
 		i=$((i + 1))
 	done
 	printf '%s' "${out# }"
 }
 
 # One representative name, for "is this project routed at all?" checks.
-HOST_FIRST="wt1-${PROJECT}.${ZONE}"
+HOST_FIRST="$(grove_public_host wt1)"
 
 # How the proxy talks to this stack. DDEV terminates TLS on its own port, so https is the default;
 # a plain-http stack sets this to http and the transport block is omitted.
@@ -373,6 +384,9 @@ LOCAL_ZONE="${GROVE_LOCAL_ZONE:-ddev.site}"
 # A submodule that must become a LINKED WORKTREE rather than a clone — see the long note in
 # lib/worktree.sh. Empty for the projects that have none.
 SUBMODULE="${GROVE_SUBMODULE:-}"
+# Which commit a worktree's submodule starts from. pinned: the one the project has recorded. checkout: the
+# one the main checkout's submodule stands on, for a project whose submodule runs ahead of the record.
+SUBMODULE_BASE="${GROVE_SUBMODULE_BASE:-pinned}"
 
 DB_SEED="${GROVE_DB_SEED:-clone}"      # clone | empty | none
 DB_GRANT="${GROVE_DB_GRANT:-shared}"   # shared (the stack's own user) | own (per-worktree user)

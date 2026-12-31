@@ -43,7 +43,6 @@ case "${1:-}" in
 		printf '  sudo grove publish-timer  install the zone renewal timer         (root, once per zone)\n\n'
 		printf 'Public hosting through a Cloudflare Tunnel (GROVE_PUBLISH="tunnel"): no sudo, no certificate\n'
 		printf '  grove tunnel setup        sign in and make the tunnel          (once per zone)\n'
-		printf '  grove tunnel dns [--yes]  send the zone'\''s names through it   (once; shows first)\n'
 		printf '  grove publish | unpublish | status    as above\n\n'
 		printf 'Worktrees\n'
 		printf '  grove create <name>       branch + worktree + site. No sudo, no prompts.\n'
@@ -1200,8 +1199,7 @@ case "${1:-status}" in
 	tunnel)
 		case "${2:-}" in
 		setup) tunnel_setup ;;
-		dns)   tunnel_dns "${3:-}" ;;
-		*)     die "usage: grove tunnel setup | dns [--yes]" ;;
+		*)     die "usage: grove tunnel setup" ;;
 		esac ;;
 	cert)            cmd_cert ;;
 	publish|install) cmd_install ;;
