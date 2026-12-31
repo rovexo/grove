@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 — unreleased
+## 0.3.0 — 2026-12-31
 
 For projects that share a zone and a computer but not a platform. Nothing changes for a project that sets
 none of the new values.

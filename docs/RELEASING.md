@@ -46,6 +46,5 @@ for no one's benefit.
 
 ## Tests
 
-`tests/unpublish.sh` needs no root, no DNS and no certificate authority — it stands up its own Caddy
-on `:8443` and drives the real binary against it. Run it before tagging anything that touches
-publishing, unpublishing or the zone registry.
+`tests/tunnel.sh`, `tests/platforms.sh` and `tests/unpublish.sh`, one after the other, before tagging anything. No
+root, no DNS, no certificate authority and no account: they use stubs and a second Caddy on ports of their own.
