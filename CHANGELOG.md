@@ -5,6 +5,8 @@
 - **`grove tunnel add|remove <worktree>`** publishes a single freely named worktree (`GROVE_NAMING="free"`) and takes
   it back. A name too long for DNS (63 characters with prefix and project) is refused before anything changes.
 - **A name's DNS record goes with it**, on `remove` and on `unpublish`, and only when it leads to this tunnel.
+- **Publishing no longer interrupts the other sites**: the new container connects before the old one stops. If it does not
+  connect, the old one goes on with its rules.
 
 ## 0.3.0 — 2026-12-31
 

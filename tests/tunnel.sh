@@ -19,7 +19,10 @@ case "\$*" in
 "inspect -f"*) [ -f "$S/up" ] && echo true ;;
 *"ingress validate"*) [ ! -f "$S/invalid" ] ;;
 *"route dns"*) if [ -f "$S/taken" ]; then echo "record exists"; exit 1; fi ;;
-"run -d"*) touch "$S/up"; echo id ;;
+"run -d"*) echo id ;;
+logs*) if [ -f "$S/deaf" ]; then echo "no way out"; else echo "Registered tunnel connection"; fi ;;
+rename*) touch "$S/up" ;;
+"rm -f"*-next) ;;
 "rm -f"*) rm -f "$S/up" ;;
 esac
 EOF
@@ -108,6 +111,12 @@ has "…and one that is none" "small letters" "$(g free tunnel add 'A b')"
 touch "$S/invalid"; has "a refused publish" "was not changed" "$(g free tunnel add third)"; rm "$S/invalid"
 is "…leaves all as it was" "$b" "$(cat "$S/t/config.yml")"
 hasnt "…the list too" third "$(cat "$S/t/names/free")"
+touch "$S/deaf"; export GROVE_TUNNEL_WAIT=1; : >"$S/log"
+has "a tunnel that does not connect" "what ran before still runs" "$(g free tunnel add third)"; rm "$S/deaf"; unset GROVE_TUNNEL_WAIT
+is "…leaves the rules" "$b" "$(cat "$S/t/config.yml")"
+hasnt "…and the one that runs" "stop grove-" "$(cat "$S/log")"
+g free publish >/dev/null
+is "the new one starts before the old one stops" "run stop rename" "$(sed -nE 's/^(run -d|stop|rename) .*/\1/p' "$S/log" | sed 's/ -d//' | tail -3 | tr '\n' ' ' | sed 's/ $//')"
 (g free tunnel add one >/dev/null & g free tunnel add two >/dev/null & wait)
 is "two at once: both are there" 2 "$(grep -cE 'hostname: dev-free-(one|two)\.' "$S/t/config.yml")"
 : >"$S/log"; has "remove" "dev-free-new-cart.example.test is gone" "$(g free tunnel remove new-cart)"

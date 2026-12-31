@@ -77,16 +77,38 @@ tunnel_apply() { # <folder with the new rules>
 		|| { rm -f "$TUNNEL_DIR/config.new.yml"; printf '%s\n' "$out" >&2; die "the new rules are not valid; nothing was changed"; }
 	docker network inspect "$TUNNEL_NETWORK" >/dev/null 2>&1 \
 		|| { rm -f "$TUNNEL_DIR/config.new.yml"; die "there is no Docker network $TUNNEL_NETWORK yet: start a project first"; }
+	rm -f "$TUNNEL_DIR/config.before.yml"
+	[ -f "$TUNNEL_DIR/config.yml" ] && cp "$TUNNEL_DIR/config.yml" "$TUNNEL_DIR/config.before.yml"
 	mv "$TUNNEL_DIR/config.new.yml" "$TUNNEL_DIR/config.yml"
+	# The new container connects first and the old one goes then: the other sites are not cut off meanwhile
+	docker rm -f "$TUNNEL_NAME-next" >/dev/null 2>&1
+	if ! docker run -d --name "$TUNNEL_NAME-next" --restart unless-stopped --memory 128m --network "$TUNNEL_NETWORK" \
+		--user "$(id -u):$(id -g)" -v "$TUNNEL_DIR:/tunnel:ro" "$TUNNEL_IMAGE" \
+		tunnel --no-autoupdate --config /tunnel/config.yml run >/dev/null || ! tunnel_connected "$TUNNEL_NAME-next"; then
+		docker logs "$TUNNEL_NAME-next" 2>&1 | tail -3 >&2
+		docker rm -f "$TUNNEL_NAME-next" >/dev/null 2>&1
+		if [ -f "$TUNNEL_DIR/config.before.yml" ]; then mv "$TUNNEL_DIR/config.before.yml" "$TUNNEL_DIR/config.yml"; else rm -f "$TUNNEL_DIR/config.yml"; fi
+		die "the tunnel did not connect; what ran before still runs"
+	fi
+	rm -f "$TUNNEL_DIR/config.before.yml"
+	docker stop "$TUNNEL_NAME" >/dev/null 2>&1; docker rm -f "$TUNNEL_NAME" >/dev/null 2>&1
+	docker rename "$TUNNEL_NAME-next" "$TUNNEL_NAME" || die "the tunnel runs, but as $TUNNEL_NAME-next"
 	mkdir -p "$TUNNEL_DIR/sites"
 	if [ "$new" != "$TUNNEL_DIR/sites" ]; then
 		rm -f "$TUNNEL_DIR/sites/$PROJECT"
 		[ -f "$new/$PROJECT" ] && cp "$new/$PROJECT" "$TUNNEL_DIR/sites/$PROJECT"
 	fi
-	docker rm -f "$TUNNEL_NAME" >/dev/null 2>&1
-	docker run -d --name "$TUNNEL_NAME" --restart unless-stopped --memory 128m --network "$TUNNEL_NETWORK" \
-		--user "$(id -u):$(id -g)" -v "$TUNNEL_DIR:/tunnel:ro" "$TUNNEL_IMAGE" \
-		tunnel --no-autoupdate --config /tunnel/config.yml run >/dev/null || die "the tunnel's container did not start"
+	return 0
+}
+
+tunnel_connected() { # <container>
+	local n
+	for n in $(seq "${GROVE_TUNNEL_WAIT:-30}"); do
+		# All of the output: grep -q would end the pipe early
+		docker logs "$1" 2>&1 | grep 'Registered tunnel connection' >/dev/null && return 0
+		sleep 1
+	done
+	return 1
 }
 
 # Once per zone and computer: sign in at Cloudflare (a page in the browser), make the tunnel.
