@@ -1352,6 +1352,18 @@ grove_sync_hook_config() { # <wt-path>
 }
 
 # --- remove ---------------------------------------------------------------------------------------
+# Delete a removed worktree's branch if it is merged, and say which of the two happened: a branch that is
+# silently gone looks lost, and one that silently stays is work nobody knows is waiting.
+grove_branch_drop() { # <submodule, or empty for the project> <branch>
+	local repo="$MAIN_ROOT${1:+/$1}" where="${1:-the project}"
+	git -C "$repo" show-ref --verify --quiet "refs/heads/$2" || return 0
+	if git -C "$repo" branch -d "$2" >/dev/null 2>&1; then
+		printf 'Deleted branch %s in %s (merged).\n' "$2" "$where"
+	else
+		printf 'Kept branch %s in %s (not merged).\n' "$2" "$where"
+	fi
+}
+
 grove_remove() { # <name> [-f]
 	local name="$1" force="${2:-}" wt branch sub sub_branch dirty
 	wt="$(grove_wt_dir "$name")"
@@ -1409,11 +1421,11 @@ EOF
 		# -d only deletes a branch whose commits are already merged, so committed-but-unmerged work
 		# survives as a branch rather than being destroyed here.
 		while IFS="$(printf '\t')" read -r sub sub_branch; do
-			[ -n "$sub_branch" ] && git -C "$MAIN_ROOT/$sub" branch -d "$sub_branch" >/dev/null 2>&1
+			[ -n "$sub_branch" ] && grove_branch_drop "$sub" "$sub_branch"
 		done <<EOF
 $gone
 EOF
-		[ -n "${branch:-}" ] && git -C "$MAIN_ROOT" branch -d "$branch" >/dev/null 2>&1
+		[ -n "${branch:-}" ] && grove_branch_drop "" "$branch"
 	fi
 
 	git -C "$MAIN_ROOT" worktree prune >/dev/null 2>&1

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **`grove remove` names the branches it deleted**, and those it kept because their work is not merged. It did both
+  without a word.
+
 ## 0.4.0 — 2026-12-31
 
 For projects that replace their own worktree scripts with grove. `GROVE_SUBMODULE` and every other setting mean what

@@ -145,7 +145,9 @@ echo x >"$p/app/code/two/new"; out="$(g shop remove wt1)"; is "work in the secon
 has "…and is named" "app/code/two/new" "$out"
 printf '{"worktree_path":"%s"}' "$p" | hook "$S/shop" remove; is "…for the hook too" yes "$(there "$p/.git")"
 rm "$p/app/code/two/new"
-touch "$S/release-fails"; has "the project's step may refuse, and says so" "did not succeed" "$(g shop remove wt2)"; rm "$S/release-fails"
+touch "$S/release-fails"; out="$(g shop remove wt2)"; has "the project's step may refuse, and says so" "did not succeed" "$out"; rm "$S/release-fails"
+has "the deleted branches are named" "Deleted branch worktree-second in app/code/two (merged)." "$out"
+has "…the project's own too" "Deleted branch worktree-second in the project (merged)." "$out"
 is "…the worktree goes" no "$(there "$p2")"
 is "…the database too" no "$(there "$S/db/wt2")"
 is "the step ran while the folder was there" "now wt2 folder=there" "$(cat "$S/release.log")"
@@ -184,7 +186,10 @@ echo "7. one submodule in the old way"
 mkdir -p "$S/old"; printf 'GROVE_PROJECT="old"\nGROVE_SUBMODULE="comp"\nGROVE_SLOTS=1\nGROVE_STACK="none"\n' >"$S/old/.grove.conf"
 git init -q -b main "$S/old"; c "$S/old" submodule add -q "$S/one" comp 2>/dev/null; c "$S/old" add -A; c "$S/old" commit -q -m start
 g old create thing >/dev/null; is "GROVE_SUBMODULE still works" worktree-thing "$(git -C "$S/old/.claude/worktrees/wt1/comp" symbolic-ref --short HEAD)"
-g old remove wt1 >/dev/null; is "…and goes" "0" "$(git -C "$S/old/comp" worktree list | grep -c wt1)"
+echo x >"$S/old/.claude/worktrees/wt1/comp/x"; c "$S/old/.claude/worktrees/wt1/comp" add -A; c "$S/old/.claude/worktrees/wt1/comp" commit -qm x
+has "a branch with unmerged work is kept, and named" "Kept branch worktree-thing in comp (not merged)." "$(g old remove wt1)"
+is "…and it is there" "  worktree-thing" "$(git -C "$S/old/comp" branch --list worktree-thing)"
+is "…and goes" "0" "$(git -C "$S/old/comp" worktree list | grep -c wt1)"
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
