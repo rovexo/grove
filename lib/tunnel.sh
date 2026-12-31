@@ -95,10 +95,10 @@ tunnel_setup() {
 	require_tools "docker:start Docker"
 	(umask 077; mkdir -p "$TUNNEL_DIR/sites")
 	if [ ! -f "$TUNNEL_DIR/cert.pem" ]; then
-		printf 'Open the address below, choose the domain of %s and allow it.\n\n' "$ZONE"
+		printf 'Open the address below, choose the domain of %s and allow it.\nIt is waited for about nine minutes.\n\n' "$ZONE"
 		# cloudflared keeps the login in $HOME/.cloudflared
 		docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tunnel -v "$TUNNEL_DIR:/tunnel" "$TUNNEL_IMAGE" tunnel login \
-			|| die "the sign-in was not finished"
+			|| die "the sign-in was not finished in time. Run it again; or, if the browser downloaded cert.pem, move that to $TUNNEL_DIR/cert.pem first"
 		mv "$TUNNEL_DIR/.cloudflared/cert.pem" "$TUNNEL_DIR/cert.pem" && chmod 600 "$TUNNEL_DIR/cert.pem"
 	fi
 	[ -n "$(tunnel_id)" ] || {
