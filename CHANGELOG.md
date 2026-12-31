@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.1 — unreleased
+## 0.3.1 — 2026-12-31
 
 - **`grove tunnel add|remove <worktree>`** publishes a single freely named worktree (`GROVE_NAMING="free"`) and takes
   it back. A name too long for DNS (63 characters with prefix and project) is refused before anything changes.
