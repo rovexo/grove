@@ -170,6 +170,13 @@ is "…and their empty branches" "" "$(git -C "$S/shop/comp" branch --list workt
 echo "6. merge and merge-abort"
 echo a >"$p/comp/a"; c "$p/comp" add -A; c "$p/comp" commit -q -m a
 echo b >"$p/app/code/two/b"; c "$p/app/code/two" add -A; c "$p/app/code/two" commit -q -m b
+before="$(git -C "$S/shop/comp" rev-parse HEAD)"; two="$(git -C "$S/shop/app/code/two" symbolic-ref --short HEAD 2>/dev/null || echo master)"
+git -C "$S/shop/app/code/two" checkout -q --detach; out="$(g shop merge wt1 --keep)"; is "a submodule on no branch stops it" 1 $?
+has "…and is named" "$S/shop/app/code/two" "$out"
+hasnt "…only that one" "$S/shop/comp" "$out"
+is "…before anything is merged" "$before" "$(git -C "$S/shop/comp" rev-parse HEAD)"
+git -C "$S/shop/app/code/two" checkout -q "$two"
+git -C "$S/shop" checkout -q --detach; g shop merge wt1 --keep >/dev/null; is "the project on no branch as well" 1 $?; git -C "$S/shop" checkout -q main
 g shop merge wt1 --keep >/dev/null; is "both submodules land" 0 $?
 is "…the files" "a b" "$(cat "$S/shop/comp/a") $(cat "$S/shop/app/code/two/b")"
 is "…and the pointers" "" "$(git -C "$S/shop" status --porcelain)"

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.2 — 2027-01-01
+
+- **`grove merge` refuses to land on no branch.** When the main checkout, or a submodule in it that would receive
+  commits, has a detached HEAD, it names the folder and merges nothing. Before, git made the merge there and pushing the
+  main branch left the commits behind.
+
 ## 0.4.1 — 2027-01-01
 
 - **`grove remove` names the branches it deleted**, and those it kept because their work is not merged. It did both

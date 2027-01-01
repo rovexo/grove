@@ -1516,6 +1516,27 @@ grove_merge() { # <name> [--keep]
 		return 1
 	fi
 
+	# 0. Everything that receives commits must be ON a branch. Git merges into a detached HEAD without a word, and
+	#    what it makes there is on no branch: pushing the main branch leaves it behind. Asked for all of them before
+	#    the first merge, so that a refusal leaves nothing half landed.
+	local detached=""
+	while IFS= read -r sub <&3; do
+		[ -n "$sub" ] && [ -e "$wt/$sub/.git" ] || continue
+		sub_branch="$(git -C "$wt/$sub" symbolic-ref --quiet --short HEAD 2>/dev/null)"
+		[ -n "$sub_branch" ] && [ "$(git -C "$MAIN_ROOT/$sub" rev-list --count "HEAD..$sub_branch" 2>/dev/null)" != "0" ] || continue
+		git -C "$MAIN_ROOT/$sub" symbolic-ref --quiet HEAD >/dev/null 2>&1 || detached="$detached       $MAIN_ROOT/$sub
+"
+	done 3<<EOF
+$SUBMODULES
+EOF
+	git -C "$MAIN_ROOT" symbolic-ref --quiet HEAD >/dev/null 2>&1 || detached="$detached       $MAIN_ROOT
+"
+	if [ -n "$detached" ]; then
+		printf 'error: nothing was merged — these are on no branch (detached HEAD), so the merge would be on none either:\n%s' "$detached" >&2
+		printf 'Check out the branch to land on there (for example git checkout master), then re-run.\n' >&2
+		return 1
+	fi
+
 	# 1. Each submodule's branch into that submodule's current branch.
 	while IFS= read -r sub <&3; do
 		[ -n "$sub" ] && [ -e "$wt/$sub/.git" ] || continue
