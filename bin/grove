@@ -26,6 +26,9 @@ set -uo pipefail
 
 # Homebrew sets GROVE_PKG_DIR via the wrapper it installs in bin/; from a clone there is no
 # wrapper, so fall back to resolving lib/ relative to this file.
+# `grove merge --help` asks for help; it does not name a worktree. Only the first argument: what follows a worktree's
+# name belongs to the command (`grove shell wt1 ls --help`).
+case "${2:-}" in -h|--help) set -- --help ;; esac
 case "${1:-}" in
 	-h|--help|help)
 		printf 'grove — per-worktree dev sites on real public HTTPS subdomains\n\n'
@@ -63,7 +66,7 @@ case "${1:-}" in
 		printf '  grove hook create | remove | context | on-edit\n\n'
 		printf 'Reads .grove.conf from this directory or any parent.\n'
 		exit 0 ;;
-	-V|--version) printf 'grove 0.4.0\n'; exit 0 ;;
+	-V|--version) printf 'grove 0.4.1\n'; exit 0 ;;
 esac
 
 PKG_DIR="${GROVE_PKG_DIR:-$(cd "$(dirname "$(readlink "${BASH_SOURCE[0]}" || printf '%s' "${BASH_SOURCE[0]}")")/.." && pwd)}"

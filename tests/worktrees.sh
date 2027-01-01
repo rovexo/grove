@@ -24,6 +24,7 @@ S="$S"
 EOF
 cat >>"$S/bin/ddev" <<'EOF'
 echo "$*" >>"$S/ddev.log"
+[ -e "$S/hangs" ] && { sleep 60 & wait; }
 case "$1" in
 describe) echo '{"raw":{"status":"running"}}' ;;
 export-db)
@@ -139,6 +140,18 @@ has "a worktree of the older scripts: its session" 99998888 "$(g shop list | gre
 has "…its idle time" "7h" "$(g shop list | grep '^wt2')"
 has "…its age" "2026-12-30 10:00" "$(g shop info wt2)"
 hasnt "…and its files are not work" "uncommitted" "$(g shop list | grep '^wt2')"
+rm "$p2/.cbx-session"; touch -t 202612290222 "$p2/.git"
+has "a worktree without any note: when git added it" "2026-12-29 02:22" "$(g shop info wt2)"
+
+echo "4b. a stack that does not answer, and help"
+touch "$S/hangs"; t=$SECONDS; out="$(GROVE_STACK_TIMEOUT=2 g shop list)"; rc=$?
+is "list comes back when ddev hangs" "0 yes" "$rc $([ $((SECONDS - t)) -lt 20 ] && echo yes || echo no)"
+has "…and says why" "no answer in 2 seconds" "$out"
+has "…with the worktrees" "wt2" "$out"
+has "info as well" "no answer in 2 seconds" "$(GROVE_STACK_TIMEOUT=2 g shop info wt1)"; rm "$S/hangs"
+hasnt "a stack that answers is not complained about" "no answer" "$(g shop list)"
+for cmd in merge remove create info; do has "$cmd --help is help" "Worktrees" "$(g shop $cmd --help)"; done
+is "…and makes no worktree" "" "$(git -C "$S/shop" branch --list '*help*')"
 
 echo "5. removing"
 echo x >"$p/app/code/two/new"; out="$(g shop remove wt1)"; is "work in the second submodule keeps it" 1 $?

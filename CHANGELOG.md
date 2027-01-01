@@ -1,9 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 — 2027-01-01
 
 - **`grove remove` names the branches it deleted**, and those it kept because their work is not merged. It did both
   without a word.
+- **`list` and `info` come back when Docker hangs.** ddev gets 30 seconds to answer (`GROVE_STACK_TIMEOUT`), then grove
+  says so and goes on as if the site were stopped. Before, both waited without end.
+- **`grove <command> --help` shows the help** instead of taking `--help` for a worktree's name.
+- `info` shows when a worktree was made also for those that grove did not make.
 
 ## 0.4.0 — 2026-12-31
 

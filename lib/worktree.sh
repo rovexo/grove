@@ -343,11 +343,39 @@ grove_apply_path() { # <wt-path> <rel> <strategy>
 # broken one: worktrees, branches and merges work identically without a container; there is simply no
 # database to seed and no URL to hand out.
 
+# Run a command for at most so many seconds; 124 when it was cut off. macOS has no `timeout`. An `alarm` carried
+# over an exec does nothing to a Go program, and killing ddev alone leaves its own children holding the pipe that
+# our caller reads, so the command gets a process group and the whole group goes.
+grove_limited() { # <seconds> <command>...
+	perl -e '
+		my $limit = shift; my $pid = fork; defined $pid or exit 125;
+		if (!$pid) { setpgrp(0, 0); exec { $ARGV[0] } @ARGV; exit 127 }
+		my $end = sub { kill "KILL", -$pid; kill "KILL", $pid; waitpid $pid, 0; exit shift };
+		$SIG{ALRM} = sub { $end->(124) }; $SIG{INT} = sub { $end->(130) }; $SIG{TERM} = sub { $end->(143) };
+		alarm $limit; waitpid $pid, 0;
+		exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+	' "$@"
+}
+
+# What a healthy stack answers in a second or two. When Docker hangs, ddev waits for it without end, and so did
+# `list` and `info`. Generous, because a computer under load is slow without being broken.
+STACK_TIMEOUT="${GROVE_STACK_TIMEOUT:-30}"
+GROVE_STACK_SILENT=""
+
 grove_stack_running() {
+	local answer rc
 	case "$STACK" in
 	ddev)
 		command -v ddev >/dev/null 2>&1 || return 1
-		[ "$(ddev describe -j 2>/dev/null | jq -r '.raw.status // empty' 2>/dev/null)" = "running" ]
+		# Asked once: a command that asks at several steps would wait the whole time at each of them
+		[ -z "$GROVE_STACK_SILENT" ] || return 1
+		answer="$(grove_limited "$STACK_TIMEOUT" ddev describe -j 2>/dev/null)"; rc=$?
+		if [ "$rc" -eq 124 ]; then
+			GROVE_STACK_SILENT=1
+			printf 'warning: ddev gave no answer in %s seconds (does Docker hang?) — going on as if the site were stopped\n' "$STACK_TIMEOUT" >&2
+			return 1
+		fi
+		[ "$(printf '%s' "$answer" | jq -r '.raw.status // empty' 2>/dev/null)" = "running" ]
 		;;
 	none) return 1 ;;
 	*)    return 1 ;;
@@ -382,7 +410,7 @@ grove_main_db() {
 grove_db_count() { # <name> -> 1, 0, or nothing when the server gives no answer
 	[ "$STACK" = "ddev" ] || return 0
 	printf "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name='%s';\n" "$1" \
-		| (cd "$MAIN_ROOT" && ddev mysql -uroot -proot -N 2>/dev/null) | tr -d '[:space:]'
+		| (cd "$MAIN_ROOT" && grove_limited "$STACK_TIMEOUT" ddev mysql -uroot -proot -N 2>/dev/null) | tr -d '[:space:]'
 }
 grove_db_exists() { [ "$(grove_db_count "$1")" = "1" ]; }
 
@@ -612,6 +640,8 @@ grove_session_id() { # <wt-path>
 grove_created() { # <wt-path>
 	local c; c="$(grove_meta_get "$1" CREATED)"
 	[ -n "$c" ] || c="$(sed -n 's/^created=//p' "$1/.cbx-session" 2>/dev/null | head -1)"
+	# A worktree grove did not make, and its maker left no note: git wrote this file when it was added
+	[ -n "$c" ] || c="$(stat -f %Sm -t '%Y-%m-%d %H:%M' "$1/.git" 2>/dev/null)"
 	printf '%s' "$c"
 }
 
