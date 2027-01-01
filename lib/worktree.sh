@@ -45,6 +45,7 @@ WORKTREES_DIR="$MAIN_ROOT/$WORKTREES_REL"
 # Both the stack CLI and git resolve "which project?" from the caller's working directory. Run from
 # a sibling repo's directory they silently target THAT project — a list run with the wrong cwd once
 # read another project's MySQL and reported this project's databases missing. Pin it, once.
+# shellcheck disable=SC2034   # lib/hooks.sh reads it
 GROVE_CALLER_PWD="$(pwd -P)"
 cd "$MAIN_ROOT" 2>/dev/null || true
 
